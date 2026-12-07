@@ -56,7 +56,9 @@ https://raj601822-debug.github.io/dsh-consult-advisor/index.json
 
 在 DSH 里：**插件 → 实验性插件 → 自定义插件市场** 打开开关，再到 **发现 → 添加索引源** 粘贴上面的地址。
 
-也可以直接用社区的 [开放插件市场](https://dshopen.org/zh/)（收录了本插件）或 [DSH Marketplace](https://dshmarketplace.dev/zh/)。
+社区索引同样在收录中：[开放插件市场](https://dshopen.org/zh/)（收录申请已提交）、
+[DSH Marketplace](https://dshmarketplace.dev/zh/)（按 `dsh-plugin` topic 自动收录，npm 包发布后出现在列表里）、
+[awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)（收录 PR 已提交）。
 
 ## 三档协作模式
 
