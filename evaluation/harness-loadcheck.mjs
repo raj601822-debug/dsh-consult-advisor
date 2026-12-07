@@ -8,11 +8,12 @@ import { dirname, join } from 'node:path'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const app = process.env.DSH_APP_DIR ?? 'C:\\Users\\Z\\AppData\\Local\\Programs\\DeepSeek Harness'
+const dshHome = process.env.DSH_HOME ?? join(process.env.USERPROFILE, '.dsh')
 const entry = `${app}\\resources\\app\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\cli.js`
 const exe = `${app}\\DeepSeek Harness.exe`
 
 const child = spawn(exe, ['--expose-internals', entry, '--profile', 'advisor-sdk'], {
-  cwd: process.env.USERPROFILE + '/.dsh/profiles/advisor-sdk',
+  cwd: join(dshHome, 'profiles', 'advisor-sdk'),
   stdio: ['pipe', 'pipe', 'pipe'],
   env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_PERMISSION_MODE: 'danger-full-access' },
 })

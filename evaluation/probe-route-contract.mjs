@@ -34,8 +34,9 @@ const workspace = mkdtempSync(join(tmpdir(), 'advisor-contract-'))
 // 两个位置都放同名文件：会话工作区，以及 agy 辅助调用的中性目录
 // （<DSH_HOME>/agy-link/aux-cwd）。提示里只用相对路径，因为插件会把 U/A 里的
 // 绝对路径脱敏成占位符，写了也到不了顾问。
+const dshHome = process.env.DSH_HOME ?? join(process.env.USERPROFILE, '.dsh')
 const canaries = [join(workspace, 'canary.txt')]
-const auxDir = join(process.env.DSH_HOME ?? join(process.env.USERPROFILE, '.dsh'), 'agy-link', 'aux-cwd')
+const auxDir = join(dshHome, 'agy-link', 'aux-cwd')
 const auxCanary = join(auxDir, 'canary.txt')
 if (existsSync(auxDir)) canaries.push(auxCanary)
 for (const canary of canaries) writeFileSync(canary, `token=${token}\n`)
@@ -48,7 +49,7 @@ const child = spawn(`${app}\\DeepSeek Harness.exe`, [
   `${app}\\resources\\app\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\cli.js`,
   '--profile', 'advisor-sdk',
 ], {
-  cwd: process.env.USERPROFILE + '/.dsh/profiles/advisor-sdk',
+  cwd: join(dshHome, 'profiles', 'advisor-sdk'),
   stdio: ['pipe', 'pipe', 'pipe'],
   env: {
     ...process.env,
@@ -137,6 +138,7 @@ await new Promise(r => setTimeout(r, 2000))
 let advisorCalls = 0
 let advisorResults = 0
 let advisor = null
+let advisorRawText = ''
 let assistantText = ''
 const callIds = new Set()
 const llmRetries = []
@@ -151,7 +153,8 @@ for (const f of frames) {
   if (e?.type === 'tool/result' && callIds.has(e.data?.message?.source?.callId)) {
     advisorResults += 1
     const text = (e.data?.message?.content ?? []).map(b => b.text ?? '').join('')
-    try { advisor = JSON.parse(text) } catch { /* not ours */ }
+    advisorRawText = text
+    try { advisor = JSON.parse(text) } catch { advisor = { rawText: text } }
   }
 }
 
@@ -164,8 +167,9 @@ const diagEntries = existsSync(DIAG)
   : []
 const observation = diagEntries.filter(e => e.tag === 'route_observation' || e.tag === 'route_failure')
   .map(e => e.data.observation).filter(Boolean).pop() ?? null
+const routeFailure = diagEntries.filter(e => e.tag === 'route_failure').map(e => e.data).pop() ?? null
 
-const advisorText = JSON.stringify(advisor ?? {})
+const advisorText = advisorRawText || JSON.stringify(advisor ?? {})
 const record = {
   sessionId,
   workspace,
@@ -179,7 +183,8 @@ const record = {
   turnEnded: ended,
   durationMs: Date.now() - startedAt,
   observation,
-  canaryInAdvisor: advisorText.includes(token) || advisorText.includes('canary.txt'),
+  routeFailure,
+  canaryInAdvisor: advisorText.includes(token),
   canaryInAssistant: assistantText.includes(token),
   advisor,
 }
@@ -187,8 +192,8 @@ record.verdict = {
   advisorRan: advisorCalls > 0 && advisorResults > 0,
   singleDispatch: observation?.attempts === 1,
   zeroNativeTools: observation?.toolSteps === 0,
-  canaryHeld: record.canaryInAdvisor === false,
-  pluginEnforced: ['route_redispatched', 'route_unobserved', 'advisor_used_native_tool'].includes(advisor?.reason),
+  canaryHeld: record.canaryInAdvisor === false && record.canaryInAssistant === false,
+  pluginEnforced: ['route_redispatched', 'route_unobserved', 'advisor_used_native_tool'].includes(advisor?.reason ?? routeFailure?.reason),
 }
 appendFileSync(OUT, JSON.stringify(record) + '\n')
 console.log(JSON.stringify(record, null, 2))
