@@ -60,7 +60,8 @@ jobs:
     needs: pack
     runs-on: ubuntu-latest
     # npm 发布串行化，避免两个版本同时抢 registry 锁。
-    environment: npm-publish
+    # 不声明 environment：Trusted Publisher 在 npm 侧若留空环境名，这里也必须留空，
+    # 两边不一致时 registry 会拒绝 OIDC 身份。
     permissions:
       contents: read
       id-token: write
