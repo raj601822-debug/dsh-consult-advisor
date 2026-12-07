@@ -93,9 +93,8 @@
 
 ---
 
-## 验证状态与下一步实机验收
+## 验证状态
 
-- **离线验证**：`npm test` 与 `npm run check` 全绿，覆盖三档策略、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、会话统计与 UI 交互。
-- **实机验收待办**（需在真人终端逐包确认，不可由助手代答确认）：
-  1. 如使用 `antigravity`，在 `routeContract: 'single-dispatch'` + `routeTransport: 'cli'` 下复测 `evaluation/probe-route-contract.mjs` 确认 `attempts=1`、`nativeTools=0`；
-  2. 使用新版完整对话 + `evaluation/samples-v3.json` 在主力路由上建立长期基线，记录 `independent` / `restated` / `missed`、误报、p90 延迟、token 消耗与人工采纳率。
+- **离线验证**：`npm test`（149/149）与 `npm run check` 全绿，覆盖三档策略、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、全局/会话统计、UI 交互与 `client.js` 构建同步。
+- **真机实机验收（2026-12-07 已通过）**：详见 [evaluation/V3-VALIDATION.md](../evaluation/V3-VALIDATION.md)——完成 `DeepSeek Harness.exe` 零 schema 拒绝载入自检，以及真人终端逐包确认下的 `antigravity/gemini-4-hydrogen-medium` 单次派发（`attempts=1`）、零原生工具（`toolSteps=0`）与金丝雀防泄密（`canaryHeld=true`）实测。
+- **可选后续评测**：如需长期量化效果基线，可基于 `evaluation/samples-v3.json` 在主力路由上记录 `independent` / `restated` / `missed`、误报、p90 延迟、token 消耗与人工采纳率。

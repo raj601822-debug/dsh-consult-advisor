@@ -110,5 +110,6 @@ node evaluation/harness-loadcheck.mjs     # 宿主加载冒烟检查
 ```
 
 - 路由契约实机探测（需真人终端）：`evaluation/probe-route-contract.mjs`（健康路径）与 `evaluation/probe-route-failover.mjs`（强制路径）。
+- **最新 v0.3.0 实机验收记录**：见 [evaluation/V3-VALIDATION.md](./evaluation/V3-VALIDATION.md)（149/149 离线单测 + 真机宿主零 schema 拒绝加载 + 真人终端逐包确认 `antigravity` 单次派发/零原生工具/金丝雀防泄密全通过）。
 - 历史 v2 评估记录见 [evaluation/V2-VALIDATION.md](./evaluation/V2-VALIDATION.md)（基于旧证据包设计与 `allow-unverified`，与当前 v0.3.0 完整对话 + 工具参数不可直接比较）。
 - 新版扩展评测样本见 [evaluation/samples-v3.json](./evaluation/samples-v3.json)（新增“仅工具参数可见的缺陷”与跨场景非代码样本）。
