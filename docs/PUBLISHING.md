@@ -67,6 +67,16 @@ CI（`.github/workflows/publish.yml`）会：
 
 发布环境变量里 `NODE_AUTH_TOKEN` 取的就是这个 secret。
 
+> 没有配 `NPM_TOKEN` 时，publish 作业会跳过 npm 发布（打印一行说明），**GitHub Release 照常产出**——
+> 市场条目依赖的是 Release 里的预构建 tarball，不依赖 npm。
+
+### 可选：npm 可信发布（OIDC，不存 token）
+
+不想在仓库里放 token，可以改用 npm 的可信发布：npmjs.com → 包页面 → Settings → Trusted Publisher，
+填 `raj601822-debug/dsh-consult-advisor` 与工作流文件名 `publish.yml`，之后 CI 用 OIDC 身份发布，
+仓库里不需要任何 secret。此时把 `publish.yml` 里那段 token 检查去掉即可（`npm publish --provenance`
+在有 OIDC 环境变量时不需要 `NODE_AUTH_TOKEN`）。
+
 ### 不走 CI 的本地发布
 
 ```bash
@@ -126,3 +136,13 @@ npm view dsh-consult-advisor --registry=https://registry.npmjs.org/
 - 每周一 CI 会跑 `scripts/check-compat.mjs`：对比 npm 上最新的 `@deepseek-ai/dsh` 与本包声明的 `engines.dsh`。
   超出范围会自动开一个 issue，提醒扩大范围或发新版本。
 - 漏洞不要走公开 issue，按 [SECURITY.md](../SECURITY.md) 私下报告。
+
+## 8. 依赖说明（别顺手改坏）
+
+`@deepseek-ai/schemastery` 同时出现在 `peerDependencies` 和 `dependencies` 里，这是有意为之：
+
+- `peerDependencies` 表达「宿主通常会提供这个版本的 schema 校验库」，宿主已经有同一版本时 pnpm 会复用，不装第二份；
+- `dependencies` 是保底：DSH profile 的 pnpm 配置是 `autoInstallPeers: false`，只写 peer 时，
+  在没有其它插件顺带装进 schemastery 的 profile 里会直接 `ERR_MODULE_NOT_FOUND` 加载失败（0.4.1 就是修这个）。
+
+schemastery 是无状态的 schema 工具，多一份拷贝没有副作用，所以保底依赖可以安全保留。
