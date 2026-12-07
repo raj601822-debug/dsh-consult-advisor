@@ -16,8 +16,11 @@
    - 现统一为一次 `Buffer.from(text, 'utf8')` + 最多回退 3 字节的 UTF-8 续字节对齐，耗时降至 `< 1ms` 且绝不切断中文或 4 字节 emoji。
 4. **中文裁决归类与防误判**
    - `src/advisor-protocol.js` 的 `ON_TRACK_PATTERNS` / `INSUFFICIENT_PATTERNS` 补齐中文常见表述，并加入转折风险保护（如“整体正常，但是存在并发竞态”仍归为 `issues_found`）。
-5. **会话级轻量可观测性**
-   - `src/runtime.js` 新增按 `sessionId` 聚合的元数据统计（上限 500 会话防泄漏），`tool.js` 与 `proactive.js` 自动记账，`/advisor status` 按需展示调用次数、成败、平均耗时、最近裁决与累计 token。
+5. **轻量运行统计（命令 + UI 双端）**
+   - `src/runtime.js` 新增按 `sessionId` 与全局双维度聚合的纯元数据统计（上限 500 会话防泄漏），`tool.js` 与 `proactive.js` 自动记账；
+   - `src/probe.js` 注册只读端点 `GET /plugins/consult-advisor/stats`（同源/CSRF 校验），设置页「本次运行统计」卡片支持按需拉取与刷新，`/advisor status` 同步展示本会话统计。
+6. **前端零依赖模块化拆分（`client-src/` + `scripts/build-client.mjs`）**
+   - 将原 1500 行单文件 `client.js` 拆分为 7 个职责清晰的源码模块（`i18n` / `styles` / `catalog` / `browser` / `settings-section` / `model-menu` / `entry`），由零依赖构建脚本确定性生成 `client.js`，并在 `npm run check` 与单测中校验源码与产物逐字节一致。
 
 ---
 
@@ -49,13 +52,14 @@
 | 模块 | 职责 |
 |---|---|
 | `index.js` | 激活、工具/命令/提示词/定时巡检/测活路由注册与监听清理 |
-| `client.js` | 浏览器侧设置页小节 + 模型菜单入口（零外部依赖 lazy-CJS） |
+| `client-src/*` + `scripts/build-client.mjs` | 浏览器侧 7 个源码模块（文案/样式/目录/模型浏览器/设置页/模型菜单/入口）与零依赖打包脚本 |
+| `client.js` | 生成产物：DSH 浏览器侧 lazy-CJS bundle（切勿手改，改 `client-src/` 后跑 `npm run build:client`） |
 | `src/config.js` | 配置归一化、preset/原生顶层/主模型白名单/防自问校验 |
 | `src/conversation.js` | 事件流 → 完整对话（含 `tool/call` 参数）、`compact` 压缩与超窗裁剪 |
 | `src/outbound.js` | `tool.js` 与 `proactive.js` 共享的快照读取、脱敏/凭据拦截、裁剪与渲染管线 |
 | `src/policy.js` | 三档策略系统提示（`minimax` / `breakthrough` / `proactive`）、安全侧重与字数软约束 |
 | `src/proactive.js` | `agent/pre-step` 定时巡检引擎与 `plugin:consult-advisor` notice 构造 |
-| `src/probe.js` | 连通性探活与 `POST /plugins/consult-advisor/test` 端点（含来源/CSRF 校验） |
+| `src/probe.js` | 连通性探活、`POST /plugins/consult-advisor/test` 与只读 `GET /plugins/consult-advisor/stats`（含来源/CSRF 校验） |
 | `src/advisor-protocol.js` | 散文建议解析（单外层围栏剥离、O(1) 字节截断、中英文 verdict 归类） |
 | `src/advisor-client.js` | 独立路由单次派发、有界消费、跨厂商多模态降级重试 |
 | `src/advisor-state.js` | 会话级模型覆盖表（`/advisor provider/model`） |

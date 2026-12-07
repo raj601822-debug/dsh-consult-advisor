@@ -11,6 +11,9 @@ import { makePhaseSignal } from './runtime.js'
 /** 测活 HTTP 路由路径。 */
 export const PROBE_ROUTE_PATH = '/plugins/consult-advisor/test'
 
+/** 轻量统计 HTTP 路由路径（只读元数据，绝不返回正文）。 */
+export const STATS_ROUTE_PATH = '/plugins/consult-advisor/stats'
+
 /** 测活默认超时（毫秒）。 */
 export const DEFAULT_PROBE_TIMEOUT_MS = 45_000
 
@@ -272,6 +275,64 @@ export function registerProbeRoute(ctx, readConfig) {
     })
   } catch (error) {
     ctx.logger?.warn?.('consult-advisor: 注册测活路由失败：%s', String(error))
+  }
+  return () => {
+    disposed = true
+    disposeRoute?.()
+    disposeRoute = undefined
+  }
+}
+
+/**
+ * 在宿主 webServer 上注册轻量统计只读路由（`GET /plugins/consult-advisor/stats`）。
+ * 仅返回元数据（调用次数、成败、耗时、累计 token 与最近状态），绝不返回任何正文。
+ * @param {object} ctx 宿主上下文。
+ * @param {{globalStats?: () => object, statsOf?: (sessionId: string) => object|undefined}} runtime 运行时对象。
+ * @returns {() => void} 清理函数。
+ */
+export function registerStatsRoute(ctx, runtime) {
+  if (typeof ctx?.inject !== 'function') return () => {}
+  let disposed = false
+  let disposeRoute
+  try {
+    ctx.inject(['webServer'], scope => {
+      if (disposed) return
+      const webServer = scope?.webServer ?? (typeof scope?.get === 'function' ? scope.get('webServer') : undefined)
+      if (typeof webServer?.register !== 'function') return
+      disposeRoute = webServer.register({
+        kind: 'exact',
+        path: STATS_ROUTE_PATH,
+        handler: async (req, res) => {
+          const rejected = rejectIfUntrusted(ctx, req)
+          if (rejected !== undefined) {
+            sendJson(res, rejected, { ok: false, status: 'forbidden', reason: 'untrusted_request' })
+            return
+          }
+          if (req.method !== 'GET') {
+            sendJson(res, 405, { ok: false, status: 'method_not_allowed', reason: 'get_required' })
+            return
+          }
+          let sessionId = ''
+          try {
+            const parsedUrl = new URL(String(req.url ?? STATS_ROUTE_PATH), 'http://127.0.0.1')
+            sessionId = (parsedUrl.searchParams.get('sessionId') ?? '').trim()
+          } catch {
+            sessionId = ''
+          }
+          const global = typeof runtime?.globalStats === 'function' ? runtime.globalStats() : null
+          const session = sessionId !== '' && typeof runtime?.statsOf === 'function'
+            ? runtime.statsOf(sessionId)
+            : undefined
+          sendJson(res, 200, {
+            ok: true,
+            global,
+            ...(session === undefined ? {} : { session }),
+          })
+        },
+      })
+    })
+  } catch (error) {
+    ctx.logger?.warn?.('consult-advisor: 注册统计路由失败：%s', String(error))
   }
   return () => {
     disposed = true

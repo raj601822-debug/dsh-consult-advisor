@@ -5,6 +5,8 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 
+import { buildClientSource } from '../scripts/build-client.mjs'
+
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const CLIENT_PATH = path.resolve(HERE, '../client.js')
 
@@ -798,6 +800,141 @@ test('设置页支持测活按钮、三档策略切换与指定主模型多选',
   removeBtn.props.onClick()
   await flush()
   assert.deepEqual(JSON.parse(JSON.stringify(formState.mainModels)), [])
+
+  harness.unmount()
+  ctx.dispose()
+})
+
+test('设置页本次运行统计面板支持按需加载、刷新与降级，巡检步数输入钳位正确，且 client.js 与 client-src 同步', async () => {
+  // 1. 校验 client.js 与 client-src/ 构建产物逐字节一致
+  const diskClient = fs.readFileSync(CLIENT_PATH, 'utf8').replace(/\r\n/g, '\n')
+  assert.equal(diskClient, buildClientSource(), 'client.js 必须与 client-src/ 保持同步')
+
+  const harness = createReactHarness()
+  const statsCalls = []
+  let nextStats = {
+    status: 200,
+    body: { ok: true, global: { totalCalls: 0, okCalls: 0, failedCalls: 0, proactiveCalls: 0, totalDurationMs: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, hasUsage: false, lastRoute: '', lastStatus: '', sessionCount: 0 } },
+  }
+  const fakeFetch = async (url, init) => {
+    statsCalls.push({ url, method: init?.method })
+    return {
+      ok: nextStats.status >= 200 && nextStats.status < 300,
+      status: nextStats.status,
+      async json() { return nextStats.body },
+    }
+  }
+  const mod = loadClientModule(harness.react, { fetch: fakeFetch })
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+  const formState = {
+    enabled: true,
+    provider: 'custom-gpt',
+    model: 'gpt-6.2-sol',
+    reasoningEffort: '',
+    strategy: 'proactive',
+    reviewEverySteps: 10,
+    scope: 'all',
+    mainModels: [],
+  }
+  const formListeners = new Set()
+  const form = {
+    getSnapshot: () => ({ status: 'ready', writable: true, value: { ...formState } }),
+    subscribe: fn => { formListeners.add(fn); return () => formListeners.delete(fn) },
+    mutate: async ops => {
+      for (const op of ops) {
+        if (op.op === 'set' && Array.isArray(op.path) && op.path.length === 1) formState[op.path[0]] = op.value
+      }
+      for (const fn of formListeners) fn()
+      return true
+    },
+  }
+  mod.apply(ctx)
+  ctx.provide('locale', { getSnapshot: () => ({ active: 'zh-CN' }), subscribe: () => () => {} })
+  ctx.provide('configForms', { get: () => form })
+  ctx.provide('remote', { session: { modelCatalog: async () => ({ ok: true, value: { groups: [] } }) } })
+  ctx.provide('remote.session', {})
+  ctx.provide('slots', {
+    inject: (_name, cb) => cb(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+
+  const sectionReg = registrations.find(r => r.meta.name === 'settings.section')
+  let tree = harness.render(sectionReg.component, {})
+  await flush()
+  tree = harness.rerender()
+
+  // 挂载时不自动发 GET 请求
+  assert.equal(statsCalls.length, 0)
+
+  // 点击「查看统计」→ 返回 0 次调用展示空态
+  const loadBtn = findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'refresh-stats')[0]
+  assert.ok(loadBtn)
+  loadBtn.props.onClick()
+  await flush()
+  tree = harness.rerender()
+  assert.equal(statsCalls.length, 1)
+  assert.ok(statsCalls[0].url.endsWith('/plugins/consult-advisor/stats'))
+  assert.ok(findNodes(tree, n => n.props?.['data-stats-status'] === 'empty')[0])
+
+  // 有数据时点击刷新 → 展示 4 格统计卡
+  nextStats = {
+    status: 200,
+    body: {
+      ok: true,
+      global: {
+        totalCalls: 3,
+        okCalls: 2,
+        failedCalls: 1,
+        proactiveCalls: 1,
+        totalDurationMs: 45000,
+        inputTokens: 4200,
+        outputTokens: 680,
+        totalTokens: 4880,
+        hasUsage: true,
+        lastRoute: 'custom-gpt/gpt-6.2-sol',
+        lastStatus: 'ok',
+        lastVerdict: 'issues_found',
+        lastDurationMs: 14200,
+        sessionCount: 2,
+      },
+    },
+  }
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'refresh-stats')[0].props.onClick()
+  await flush()
+  tree = harness.rerender()
+  const readyGrid = findNodes(tree, n => n.props?.['data-stats-status'] === 'ready')[0]
+  assert.ok(readyGrid)
+  const gridText = collectText(readyGrid).join(' ')
+  assert.ok(gridText.includes('3'))
+  assert.ok(gridText.includes('15.0s'))
+  assert.ok(gridText.includes('4200 / 680'))
+  assert.ok(gridText.includes('custom-gpt/gpt-6.2-sol'))
+
+  // 端点 404 时温和降级
+  nextStats = { status: 404, body: {} }
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'refresh-stats')[0].props.onClick()
+  await flush()
+  tree = harness.rerender()
+  assert.ok(findNodes(tree, n => n.props?.['data-stats-status'] === 'unavailable')[0])
+
+  // 巡检步数输入边界：0/非法值忽略，150 钳位到 100；切回 minimax 后隐藏步数行
+  const stepsInput = findNodes(tree, n => n.type === 'input' && n.props?.className === 'ca-stepsInput')[0]
+  assert.ok(stepsInput)
+  stepsInput.props.onChange({ target: { value: '0' } })
+  stepsInput.props.onChange({ target: { value: 'abc' } })
+  await flush()
+  assert.equal(formState.reviewEverySteps, 10)
+  stepsInput.props.onChange({ target: { value: '150' } })
+  await flush()
+  tree = harness.rerender()
+  assert.equal(formState.reviewEverySteps, 100)
+
+  const minimaxBtn = findNodes(tree, n => n.type === 'button' && n.props?.['data-strategy'] === 'minimax')[0]
+  minimaxBtn.props.onClick()
+  await flush()
+  tree = harness.rerender()
+  assert.equal(findNodes(tree, n => n.props?.['data-proactive-steps'] === 'true').length, 0)
 
   harness.unmount()
   ctx.dispose()

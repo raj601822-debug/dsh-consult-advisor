@@ -26,7 +26,7 @@ import { createAdvisorCommand } from './src/advisor-command.js'
 import { createAdvisorState } from './src/advisor-state.js'
 import { mainModelSection, stuckFailureNudge } from './src/policy.js'
 import { createProactivePreStep } from './src/proactive.js'
-import { probeAdvisorRoute, registerProbeRoute } from './src/probe.js'
+import { probeAdvisorRoute, registerProbeRoute, registerStatsRoute } from './src/probe.js'
 import { createRuntime } from './src/runtime.js'
 import { createTool } from './src/tool.js'
 
@@ -239,8 +239,9 @@ export function apply(ctx, rawConfig) {
     }),
   )
 
-  // 设置页「测试应答」按钮走的宿主 HTTP 探活端点（仅在有 webServer 时挂载）。
+  // 设置页「测试应答」按钮与「本次运行统计」走的宿主 HTTP 端点（仅在有 webServer 时挂载）。
   const disposeProbeRoute = registerProbeRoute(ctx, () => current().config)
+  const disposeStatsRoute = registerStatsRoute(ctx, runtime)
 
   // 配置改动后同步提示词：设置页保存会触发 loader/volatile-update，
   // 没触发时（例如直接改 patch）也不影响工具可见性——那个是每步现算的。
@@ -268,6 +269,7 @@ export function apply(ctx, rawConfig) {
     disposePrompt?.()
     disposeStuckContext?.()
     disposeProbeRoute?.()
+    disposeStatsRoute?.()
     disposeVolatile?.()
     disposeInbox()
     disposeEvents()

@@ -27,7 +27,8 @@
 - **主模型生效范围与防自问自答**：支持 `scope: 'all' | 'selected'` + `mainModels` 白名单；当主模型与顾问模型完全相同时自动跳过。
 - **连通性测活**：设置页「测试应答」按钮（`POST /plugins/consult-advisor/test`，带来源校验）与 `/advisor test` 共用真实路由探活。
 - **跨厂商多模态降级**：非强单次派发约束路由遇到不支持图像的顾问模型时，自动剥离图片并附加说明降级纯文本重试一次。
-- **会话级轻量观测**：`/advisor status` 在本会话产生咨询后自动展示调用次数、成败、平均耗时、最近状态/裁决与累计 token 用量（纯元数据，不记录正文）。
+- **轻量运行统计**：设置页提供「本次运行统计」卡片（按需拉取 `GET /plugins/consult-advisor/stats`，带来源校验），`/advisor status` 同步展示本会话调用次数、成败、平均耗时、最近状态/裁决与累计 token 用量（纯元数据，不记录正文）。
+- **零依赖模块化前端**：浏览器侧源码拆分为 `client-src/` 下 7 个小模块，通过 `npm run build:client` 零依赖构建为单文件 `client.js`，`npm run check` 自动校验同步一致性。
 - **前缀缓存保护与中文裁决**：系统提示挂在 `order: 10300` 尾部保护主模型前缀缓存；`parseAdvisorOutput` 支持中英文 `on_track` / `issues_found` / `insufficient_evidence` 归类，所有 UTF-8 字节截断均为 O(1) 多字节安全切片。
 
 ## 能力支持矩阵（Native / Bridge / 不可验证路由）
@@ -102,8 +103,9 @@ dsh plugin --profile desktop add "link:PATH/TO/consult-advisor"
 ## 测试与评测
 
 ```powershell
+npm run build:client                      # 从 client-src/ 重新生成 client.js（零依赖）
 npm test                                  # 全套单元测试
-npm run check                             # 全文件语法检查
+npm run check                             # 前端同步校验 + 全文件语法检查
 node evaluation/harness-loadcheck.mjs     # 宿主加载冒烟检查
 ```
 

@@ -70,6 +70,46 @@ export function createRuntime() {
   // 按 sessionId 累计轻量顾问调用统计（仅元数据，不含任何正文）。
   const sessionStats = new Map()
   const MAX_STATS_SESSIONS = 500
+  const emptyStats = () => ({
+    totalCalls: 0,
+    okCalls: 0,
+    failedCalls: 0,
+    proactiveCalls: 0,
+    totalDurationMs: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    hasUsage: false,
+    lastRoute: '',
+    lastStatus: '',
+    lastVerdict: undefined,
+    lastDurationMs: undefined,
+  })
+  const applyStatEntry = (stat, entry) => {
+    stat.totalCalls += 1
+    if (entry.status === 'ok') stat.okCalls += 1
+    else stat.failedCalls += 1
+    if (entry.proactive === true) stat.proactiveCalls += 1
+    if (typeof entry.durationMs === 'number' && Number.isFinite(entry.durationMs) && entry.durationMs >= 0) {
+      stat.totalDurationMs += entry.durationMs
+      stat.lastDurationMs = entry.durationMs
+    }
+    if (entry.usage && typeof entry.usage === 'object') {
+      const inp = typeof entry.usage.inputTokens === 'number' && Number.isFinite(entry.usage.inputTokens) ? entry.usage.inputTokens : 0
+      const out = typeof entry.usage.outputTokens === 'number' && Number.isFinite(entry.usage.outputTokens) ? entry.usage.outputTokens : 0
+      const tot = typeof entry.usage.totalTokens === 'number' && Number.isFinite(entry.usage.totalTokens) ? entry.usage.totalTokens : (inp + out)
+      if (inp > 0 || out > 0 || tot > 0) {
+        stat.hasUsage = true
+        stat.inputTokens += inp
+        stat.outputTokens += out
+        stat.totalTokens += tot
+      }
+    }
+    if (typeof entry.route === 'string' && entry.route.length > 0) stat.lastRoute = entry.route
+    if (typeof entry.status === 'string') stat.lastStatus = entry.status
+    stat.lastVerdict = entry.status === 'ok' ? entry.verdict : undefined
+  }
+  let globalStat = emptyStats()
   const runtime = {
     recordSessionEvent(session, event, maxEvents) {
       if (session === null || session === undefined || typeof session !== 'object') return
@@ -203,52 +243,19 @@ export function createRuntime() {
      * }} entry 本次调用摘要。
      */
     recordAdvisorCall(sessionId, entry) {
-      if (typeof sessionId !== 'string' || sessionId.length === 0 || !entry) return
+      if (!entry) return
+      applyStatEntry(globalStat, entry)
+      if (typeof sessionId !== 'string' || sessionId.length === 0) return
       let stat = sessionStats.get(sessionId)
       if (!stat) {
         if (sessionStats.size >= MAX_STATS_SESSIONS) {
           const oldest = sessionStats.keys().next().value
           if (oldest !== undefined) sessionStats.delete(oldest)
         }
-        stat = {
-          totalCalls: 0,
-          okCalls: 0,
-          failedCalls: 0,
-          proactiveCalls: 0,
-          totalDurationMs: 0,
-          inputTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0,
-          hasUsage: false,
-          lastRoute: '',
-          lastStatus: '',
-          lastVerdict: undefined,
-          lastDurationMs: undefined,
-        }
+        stat = emptyStats()
         sessionStats.set(sessionId, stat)
       }
-      stat.totalCalls += 1
-      if (entry.status === 'ok') stat.okCalls += 1
-      else stat.failedCalls += 1
-      if (entry.proactive === true) stat.proactiveCalls += 1
-      if (typeof entry.durationMs === 'number' && Number.isFinite(entry.durationMs) && entry.durationMs >= 0) {
-        stat.totalDurationMs += entry.durationMs
-        stat.lastDurationMs = entry.durationMs
-      }
-      if (entry.usage && typeof entry.usage === 'object') {
-        const inp = typeof entry.usage.inputTokens === 'number' && Number.isFinite(entry.usage.inputTokens) ? entry.usage.inputTokens : 0
-        const out = typeof entry.usage.outputTokens === 'number' && Number.isFinite(entry.usage.outputTokens) ? entry.usage.outputTokens : 0
-        const tot = typeof entry.usage.totalTokens === 'number' && Number.isFinite(entry.usage.totalTokens) ? entry.usage.totalTokens : (inp + out)
-        if (inp > 0 || out > 0 || tot > 0) {
-          stat.hasUsage = true
-          stat.inputTokens += inp
-          stat.outputTokens += out
-          stat.totalTokens += tot
-        }
-      }
-      if (typeof entry.route === 'string' && entry.route.length > 0) stat.lastRoute = entry.route
-      if (typeof entry.status === 'string') stat.lastStatus = entry.status
-      stat.lastVerdict = entry.status === 'ok' ? entry.verdict : undefined
+      applyStatEntry(stat, entry)
     },
 
     /**
@@ -260,6 +267,17 @@ export function createRuntime() {
       if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
       const stat = sessionStats.get(sessionId)
       return stat ? { ...stat } : undefined
+    },
+
+    /**
+     * 读取本次进程运行以来的全局轻量顾问统计快照（仅元数据，不含正文）。
+     * @returns {object} 全局统计快照。
+     */
+    globalStats() {
+      return {
+        ...globalStat,
+        sessionCount: sessionStats.size,
+      }
     },
     /** 每轮已发起的真实咨询次数（turnKey → 次数）。 */
     requestedTurns: new Map(),
@@ -369,6 +387,7 @@ export function createRuntime() {
       runtime.promptedTurns.clear()
       runtime.refinements.clear()
       sessionStats.clear()
+      globalStat = emptyStats()
     },
   }
   return runtime

@@ -9,7 +9,7 @@ import { normalizeConfig, isSameModel, matchesMainModel } from '../src/config.js
 import { buildConversation } from '../src/conversation.js'
 import { advisorBrevityHint, buildAdvisorPolicy, mainModelSection } from '../src/policy.js'
 import { PROACTIVE_SOURCE_KIND, buildProactiveNoticeMessage, createProactivePreStep } from '../src/proactive.js'
-import { PROBE_ROUTE_PATH, probeAdvisorRoute, registerProbeRoute } from '../src/probe.js'
+import { PROBE_ROUTE_PATH, STATS_ROUTE_PATH, probeAdvisorRoute, registerProbeRoute, registerStatsRoute } from '../src/probe.js'
 import { createRuntime } from '../src/runtime.js'
 import { createTool } from '../src/tool.js'
 import { Config, apply } from '../index.js'
@@ -489,4 +489,77 @@ test('共享外发管线：tool/call 参数透传给顾问、默认脱敏，且 
   const proRes = await proPreStep({ agent, step: 1, signal, modelSelection: mainSel }, async () => ({ kind: 'enter', messages: [] }))
   assert.equal(proRes.messages.length, 0)
   assert.equal(sentPayloads.length, 1, 'proactive 同样应拦截参数中的凭据')
+})
+
+test('registerStatsRoute 注册 GET /plugins/consult-advisor/stats，校验来源与方法并聚合全局/会话元数据', async () => {
+  let registeredRoute
+  const ctx = {
+    inject(deps, cb) {
+      if (deps.includes('webServer')) {
+        cb({
+          webServer: {
+            register(route) {
+              registeredRoute = route
+              return () => {}
+            },
+          },
+        })
+      }
+    },
+  }
+  const runtime = createRuntime()
+  runtime.recordAdvisorCall('s1', {
+    status: 'ok',
+    verdict: 'issues_found',
+    route: 'custom-gpt/gpt-6.2-sol',
+    durationMs: 12000,
+    usage: { inputTokens: 1500, outputTokens: 250, totalTokens: 1750 },
+    proactive: false,
+  })
+  runtime.recordAdvisorCall('s2', {
+    status: 'timeout',
+    route: 'custom-gpt/gpt-6.2-sol',
+    durationMs: 30000,
+    proactive: true,
+  })
+
+  const dispose = registerStatsRoute(ctx, runtime)
+  assert.equal(registeredRoute.path, STATS_ROUTE_PATH)
+
+  const invoke = async (method, url, headers = {}) => {
+    let statusCode
+    let rawBody = ''
+    const req = { method, url, headers }
+    const res = {
+      writableEnded: false,
+      writeHead(code) { statusCode = code },
+      end(chunk) { rawBody += chunk ?? ''; this.writableEnded = true },
+    }
+    await registeredRoute.handler(req, res)
+    return { statusCode, body: JSON.parse(rawBody) }
+  }
+
+  // 拒绝 POST 与 cross-site
+  assert.equal((await invoke('POST', STATS_ROUTE_PATH)).statusCode, 405)
+  assert.equal((await invoke('GET', STATS_ROUTE_PATH, { 'sec-fetch-site': 'cross-site' })).statusCode, 403)
+
+  // GET 全局 + 指定 sessionId
+  const okRes = await invoke('GET', `${STATS_ROUTE_PATH}?sessionId=s1`, { origin: 'http://127.0.0.1:3000' })
+  assert.equal(okRes.statusCode, 200)
+  assert.equal(okRes.body.ok, true)
+  assert.equal(okRes.body.global.totalCalls, 2)
+  assert.equal(okRes.body.global.okCalls, 1)
+  assert.equal(okRes.body.global.failedCalls, 1)
+  assert.equal(okRes.body.global.proactiveCalls, 1)
+  assert.equal(okRes.body.global.sessionCount, 2)
+  assert.equal(okRes.body.global.inputTokens, 1500)
+  assert.equal(okRes.body.global.outputTokens, 250)
+  assert.equal(okRes.body.session.totalCalls, 1)
+  assert.equal(okRes.body.session.lastVerdict, 'issues_found')
+
+  // dispose 清零
+  runtime.dispose()
+  assert.equal(runtime.globalStats().totalCalls, 0)
+  assert.equal(runtime.statsOf('s1'), undefined)
+  dispose()
 })
