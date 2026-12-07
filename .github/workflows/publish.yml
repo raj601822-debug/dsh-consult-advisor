@@ -1,6 +1,13 @@
 name: Publish
 
 # 推 tag 即发布到 npm；打 `vX.Y.Z` 与 package.json 的 version 必须一致，否则 pack 阶段直接失败。
+#
+# 发布身份用 npm 的 Trusted Publishing（OIDC）：CI 用 GitHub Actions 的身份发布，
+# 仓库里不需要存任何 npm token，也不需要配置 2FA。
+# 前置：npmjs.com → 包页面 → Settings → Trusted publishing，加上
+#       仓库 raj601822-debug/dsh-consult-advisor + 工作流 publish.yml。
+#
+# 如果仓库里配置了 NPM_TOKEN（老路），这里会优先用它发布，方便在 OIDC 尚未配好时也能发版。
 on:
   push:
     tags: ['v*']
@@ -67,25 +74,28 @@ jobs:
         with:
           name: tarball
           path: dist
-      - name: Check for an npm token
+      - name: Check whether a fallback token is configured
         id: token
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if [ -z "$NPM_TOKEN" ]; then
-            echo "missing=true" >> "$GITHUB_OUTPUT"
-            echo "NPM_TOKEN is not set; skipping the npm publish (the GitHub Release is still created)."
+            echo "mode=oidc" >> "$GITHUB_OUTPUT"
           else
-            echo "missing=false" >> "$GITHUB_OUTPUT"
+            echo "mode=token" >> "$GITHUB_OUTPUT"
           fi
-      - name: Publish to npm
-        if: ${{ steps.token.outputs.missing == 'false' && (github.event_name == 'push' || inputs.publish != '') }}
+      # Trusted Publishing：setup-node 检测到 OIDC 就用 id-token，不需要 NODE_AUTH_TOKEN。
+      - name: Publish to npm (trusted publishing)
+        if: ${{ steps.token.outputs.mode == 'oidc' && (github.event_name == 'push' || inputs.publish != '') }}
         run: npm publish ./dist/*.tgz --provenance --access public
+      - name: Publish to npm (fallback token)
+        if: ${{ steps.token.outputs.mode == 'token' && (github.event_name == 'push' || inputs.publish != '') }}
+        run: npm publish ./dist/*.tgz --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   release:
-    # 只依赖 pack：npm 尚未配置 token 时，Release 仍然照常产出（市场条目依赖它）。
+    # 只依赖 pack：npm 尚未配置身份时，Release 仍然照常产出（市场条目依赖它）。
     needs: [pack]
     if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
