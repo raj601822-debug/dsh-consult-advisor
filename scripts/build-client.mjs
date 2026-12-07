@@ -47,7 +47,7 @@ export function buildClientSource() {
     '// consult-advisor 的浏览器半边：设置页「顾问」小节 + 输入框模型菜单里的「顾问」入口。',
     '// 零外部打包依赖，手写 lazy-CJS bundle（window.__ModuleLoader__.load），只 require(\'react\')。',
     'window.__ModuleLoader__.load({',
-    '  id: \'@local/consult-advisor\',',
+    '  id: \'dsh-consult-advisor\',',
     '  factory(require) {',
     '    var module = { exports: {} }',
     '    var exports = module.exports',

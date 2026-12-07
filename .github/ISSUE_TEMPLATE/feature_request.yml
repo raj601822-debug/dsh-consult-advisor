@@ -1,0 +1,43 @@
+name: 功能建议
+description: 提出一个新能力或改进
+title: '[Feature] '
+labels: ['enhancement']
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题
+      description: 描述你想达成的结果，而不是解决方案
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的使用方式
+      description: 配置项、界面入口或命令形态
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及范围
+      options:
+        - 协作模式（minimax / breakthrough / proactive）
+        - Provider 适配与路由契约
+        - 脱敏与凭据策略
+        - 界面与交互（设置页 / 模型菜单）
+        - 斜杠命令
+        - 评测与可观测性
+        - 文档与翻译
+        - 其他
+  - type: checkboxes
+    id: willing
+    attributes:
+      label: 参与方式
+      options:
+        - label: 我愿意实现这个改动并提 PR
+          required: false
+        - label: 我可以做文档或翻译
+          required: false
+        - label: 我只想投票关注
+          required: false

@@ -90,10 +90,10 @@ var CSS = [
 
 function ensureCss() {
   if (typeof document === 'undefined') return
-  var id = '@local/consult-advisor/ui.css'
+  var id = 'dsh-consult-advisor/ui.css'
   if (document.querySelector('style[data-plugin-css=' + JSON.stringify(id) + ']') !== null) return
   var tag = document.createElement('style')
-  tag.dataset.plugin = '@local/consult-advisor'
+  tag.dataset.plugin = 'dsh-consult-advisor'
   tag.dataset.pluginCss = id
   tag.textContent = CSS
   document.head.appendChild(tag)

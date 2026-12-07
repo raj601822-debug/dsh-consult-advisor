@@ -1,0 +1,66 @@
+name: Bug 报告
+description: 报告一个可复现的问题
+title: '[Bug] '
+labels: ['bug']
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么
+      description: 期望行为 vs 实际行为
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 设置页把顾问模型设为 …
+        2. 输入 …
+        3. 看到 …
+    validations:
+      required: true
+  - type: input
+    id: dsh-version
+    attributes:
+      label: DSH 版本
+      placeholder: '0.2.2-rc.5'
+    validations:
+      required: true
+  - type: input
+    id: plugin-version
+    attributes:
+      label: 插件版本
+      placeholder: '0.4.0'
+    validations:
+      required: true
+  - type: input
+    id: advisor-route
+    attributes:
+      label: 顾问路由
+      description: provider / model，以及 strategy
+      placeholder: 'custom-gpt010 / gpt-6.2-sol，strategy=breakthrough'
+  - type: dropdown
+    id: strategy
+    attributes:
+      label: 使用的协作模式
+      options:
+        - minimax（节点把关）
+        - breakthrough（疑难会诊）
+        - proactive（定时巡检）
+        - 不确定
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志
+      description: 宿主日志里含 `consult-advisor` 的片段
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 自检
+      options:
+        - label: 我没有在对话正文里粘贴敏感信息
+          required: false
+        - label: 我已确认这不是主模型与顾问模型相同导致的自我提问
+          required: false

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞（不要公开讨论）
+    url: https://github.com/raj601822-debug/dsh-consult-advisor/security/advisories/new
+    about: 请按 SECURITY.md 私下报告，不要开公开 issue。
+  - name: DSH 官方文档
+    url: https://deepseek-harness.github.io/deepseek-harness/
+    about: 插件开发、打包与安装的官方说明。

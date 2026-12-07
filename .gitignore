@@ -1,5 +1,6 @@
 node_modules/
 *.log
+*.tgz
 evaluation/*.log
 evaluation/*.jsonl
 evaluation/*.progress.jsonl

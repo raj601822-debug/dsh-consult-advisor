@@ -8,7 +8,7 @@
 # Kept strictly ASCII so GBK-locale shells never corrupt YAML quotes.
 - insert:
     - id: consult-advisor
-      name: '@local/consult-advisor'
+      name: 'dsh-consult-advisor'
       config:
         # Settings -> Advisor: same global switch as /advisor.
         enabled: false
