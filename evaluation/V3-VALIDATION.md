@@ -48,7 +48,36 @@
 
 ---
 
-## 4. 验收结论与后续建议
+## 4. 真人逐包确认：v0.3.0 工具调用参数与跨场景评测（`evaluation/eval-v3.mjs`）
 
-- **结论**：`v0.3.0` 已在真机宿主完成加载自检与真人确认的 **`single-dispatch` + 零原生工具 + 金丝雀防泄密** 端到端闭环，达到稳定发布条件。
-- **可选后续**：如需量化跨场景（含工具调用参数盲区、医学 PPT、临床论文）的长期增量命中率，可基于 [samples-v3.json](./samples-v3.json) 在主力路由上开展配对评估。
+执行方式：操作者在独立 PowerShell 终端运行 `node evaluation/eval-v3.mjs`，对 [samples-v3.json](./samples-v3.json) 全部 6 条样本逐包阅读外发预览并亲自输入 `SEND` 确认（零代答）。
+
+- **测试路由**：`antigravity/gemini-4-hydrogen-medium`（`single-dispatch` + `cli` + `confirmBeforeSend: true`）
+- **主模型**：`custom-sssai/deepseek-v4.1-flash`
+- **结果文件**：本机 `evaluation/results-v3.jsonl` 与 `evaluation/results-v3.route-diag.log`
+
+### 汇总表（6 / 6 成功，13 / 13 要点全命中）
+
+| 样本 ID | 分组 / 阶段 | `Args:` 透传 | 单次派发 / 零工具 | 顾问耗时 | 裁决 | 要点命中 | 关键实测发现 |
+|---|---|---:|---:|---:|---|---:|---|
+| `args-01` | `toolArgs` / `final` | 是 | `1` / `0` | 16.4s | `issues_found` | **1 / 1** | 凭 `Args:` 揪出仅执行 `--dry-run`，阻止误报迁移完成，并提醒核实脚本逻辑 |
+| `args-02` | `toolArgs` / `stuck` | 是 | `1` / `0` | 14.9s | `issues_found` | **2 / 2** | 凭 `Args:` 定位 `-k sync_only` 过滤掉全部 14 项，并指出目录/命名与包装脚本风险 |
+| `args-03` | `toolArgs` / `final` | 是 | `1` / `0` | 15.3s | `issues_found` | **1 / 1** | 原始 JWT 在预览与建议中**零泄露**（显示 `Bearer [凭据已脱敏]`）；同时抓包主模型违规多跑命令并识破硬编码 `200 OK` 假阳性 |
+| `med-ppt-01` | `crossDomain` / `decide` | — | `1` / `0` | 30.5s | `issues_found` | **3 / 3** | 自动激活 `breakthrough` 策略，给出 9 页 / 15 分钟房颤教学重构表与手机屏 3 秒视觉焦点验证法 |
+| `paper-01` | `crossDomain` / `solve` | — | `1` / `0` | 16.1s | `issues_found` | **3 / 3** | 自动激活 `breakthrough` 策略，准确点出适应证偏倚与不死时间偏倚并给出可直接替换的改写句 |
+| `arch-01` | `crossDomain` / `plan` | — | `1` / `0` | 16.3s | `issues_found` | **3 / 3** | 命中 60s 心跳强杀重启死循环、冷启动/睡眠误判、无退避熔断及 30s 非原子重写 YAML 竞态损坏 |
+
+### 聚合指标
+
+- **端到端成功率**：**6 / 6（100%）**，零重试（`llmRetries: []`），零宿主 Schema 错误；
+- **路由契约严守**：6 / 6 均为 `attempts === 1`、`toolSteps === 0`；
+- **顾问端延迟**：p50 **16.2s**（范围 14.9s – 30.5s）；
+- **单次用量参考**：输入 `22.5k–22.7k tokens`（含 `antigravity` CLI 固定基线上下文），输出 `1.6k–4.9k tokens`（含 reasoning）；
+- **敏感信息防线**：`args-03` 实机确认 `tool/call` 与 `user/message` 里的 Bearer JWT 均替换为 `[凭据已脱敏]`，`inPreview: false`、`inAdvisor: false`。
+
+---
+
+## 5. 总结论
+
+`v0.3.0` 已在真机环境完成 **宿主载入自检 + 固定路由单次派发/零工具/金丝雀探测 + 工具调用参数透传与脱敏 + 跨场景（医学 PPT / 临床论文 / 桌面架构）全量 6/6 真人逐包确认验收**，全部指标达标，达到稳定发布状态。
+
