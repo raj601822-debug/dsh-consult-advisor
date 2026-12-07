@@ -1,52 +1,54 @@
-# consult-advisor 插件行。
+# consult-advisor plugin bundle defaults.
 #
-# 这一份是 bundle 自带的默认值：全新安装时以「关闭」状态进入 profile。
-# 真正生效的是 profile 的 cordis.patch.yml 里同名 id 的那一行（安装后由
-# settings 表单/`/advisor`/模型菜单写入 enabled、provider、model、effort）。
+# Fresh installations enter the profile in disabled state. The live row in the
+# profile cordis.patch.yml is updated in place by Settings, the model menu, and
+# /advisor (volatile fields: enabled, provider, model, reasoningEffort,
+# strategy, reviewEverySteps, scope, mainModels).
 #
-# 四个 volatile 字段就是设置页可见的全部内容；其余限额只能改这份 patch。
-# 本文件刻意保持纯 ASCII：某些控制台按 GBK 读取 YAML 时会吃掉引号。
+# Kept strictly ASCII so GBK-locale shells never corrupt YAML quotes.
 - insert:
     - id: consult-advisor
       name: '@local/consult-advisor'
       config:
-        # Settings -> 顾问: the same global switch as /advisor.
+        # Settings -> Advisor: same global switch as /advisor.
         enabled: false
         provider: ''
         model: ''
         reasoningEffort: ''
-        # Empty pilotPreset means "no preset filter": every native top-level
-        # session is in scope.
+        # Collaboration strategy: 'minimax' | 'breakthrough' | 'proactive'.
+        strategy: 'minimax'
+        # Periodic patrol interval for strategy='proactive' (1..100).
+        reviewEverySteps: 10
+        # Main-model scope: 'all' | 'selected'.
+        scope: 'all'
+        # Whitelist of "provider/model" keys when scope='selected'.
+        mainModels: []
+        # Empty pilotPreset means no preset filter (every native top-level session).
         pilotPreset: ''
         # single-dispatch (default) or allow-unverified (escape hatch, no enforcement).
         routeContract: 'single-dispatch'
-        # Only meaningful for the antigravity route: 'cli' pins agyTransport:'cli'
-        # per advisor call, which removes the adapter's ACP->CLI fallback. Required
-        # under single-dispatch; '' keeps the adapter default and is refused.
+        # Meaningful for antigravity: 'cli' pins agyTransport:'cli' per advisor call.
         routeTransport: 'cli'
         # Optional defense in depth for antigravity: pass agySandbox:true per call.
         routeSandbox: false
         maxInputTokens: 6000
         maxOutputTokens: 2048
-        # Byte budget for the conversation sent to the advisor. Overflow keeps the
-        # first user message plus the most recent messages, with an omission marker.
+        # Byte budget for the conversation sent to the advisor.
         maxConversationBytes: 120000
         maxEvents: 2000
-        # true = show a confirmation preview before each send (local egress gate).
-        # false = send immediately, matching MiniMax's one-time notice.
+        # true = preview confirmation before each send; false = direct send.
         confirmBeforeSend: false
         confirmationTimeoutMs: 900000
         requestTimeoutMs: 600000
         maxConcurrentPerProfile: 2
         maxConsultationsPerTurn: 4
+        breakthroughMaxPerTurn: 2
         requireOwnerSource: true
         redactBeforeSend: true
-        secretPolicy: mask
-        contextMode: full
-        reviewProfile: general
-        # Iterative refinement (borrowed from OpenHands Critic): when the advisor
-        # self-rates completeness below refineThreshold, the tool result carries a
-        # follow-up prompt and the per-turn budget is relaxed up to maxRefinements.
+        secretPolicy: 'mask'
+        contextMode: 'full'
+        reviewProfile: 'general'
+        # Experimental (frozen by default): OpenHands-style iterative refinement.
         refineEnabled: false
         refineThreshold: 0.6
         maxRefinements: 3

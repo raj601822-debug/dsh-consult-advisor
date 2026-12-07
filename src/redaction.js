@@ -131,19 +131,24 @@ export function maskSecrets(text) {
 }
 
 /**
- * 按 UTF-8 字节裁剪文本，尽量不切断字符。
+ * 按 UTF-8 字节裁剪文本，O(1) 对齐多字节字符边界，绝不切断 UTF-8 字符或代理对。
  * @param {string} text 原始文本。
  * @param {number} maxBytes 字节上限。
  * @returns {{text: string, bytes: number, truncated: boolean}} 裁剪结果。
  */
 export function cutToBytes(text, maxBytes) {
-  const bytes = Buffer.byteLength(text, 'utf8')
-  if (bytes <= maxBytes) return { text, bytes, truncated: false }
-  let cut = text
-  while (Buffer.byteLength(cut, 'utf8') > maxBytes) {
-    cut = cut.slice(0, -1)
+  if (typeof text !== 'string' || text.length === 0) return { text: '', bytes: 0, truncated: false }
+  const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : 0
+  const buf = Buffer.from(text, 'utf8')
+  if (buf.length <= limit) return { text, bytes: buf.length, truncated: false }
+  if (limit === 0) return { text: '', bytes: 0, truncated: true }
+  // 若 buf[limit] 是 UTF-8 续字节（10xxxxxx），回退到该字符的首字节之前（最多 3 字节）。
+  let end = limit
+  if ((buf[end] & 0xc0) === 0x80) {
+    while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1
   }
-  return { text: cut, bytes: Buffer.byteLength(cut, 'utf8'), truncated: true }
+  const slice = buf.subarray(0, end)
+  return { text: slice.toString('utf8'), bytes: slice.length, truncated: true }
 }
 
 /**
@@ -156,22 +161,24 @@ export function cutToBytes(text, maxBytes) {
  * @returns {{text: string, bytes: number, truncated: boolean}} 裁剪结果。
  */
 export function cutToBytesKeepingEnds(text, maxBytes) {
-  const bytes = Buffer.byteLength(text, 'utf8')
-  if (bytes <= maxBytes) return { text, bytes, truncated: false }
+  if (typeof text !== 'string' || text.length === 0) return { text: '', bytes: 0, truncated: false }
+  const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : 0
+  const buf = Buffer.from(text, 'utf8')
+  if (buf.length <= limit) return { text, bytes: buf.length, truncated: false }
   const marker = '……（中段按长度上限省略）……'
   const markerBytes = Buffer.byteLength(marker, 'utf8')
   // 至少给头尾各留一半预算，否则截出来的片段没有意义。
-  const budget = Math.max(maxBytes - markerBytes, 0)
+  const budget = Math.max(limit - markerBytes, 0)
   const headBudget = Math.floor(budget / 2)
   const tailBudget = budget - headBudget
-  let head = text
-  while (Buffer.byteLength(head, 'utf8') > headBudget && head.length > 0) {
-    head = head.slice(0, -1)
+  let headEnd = headBudget
+  if (headEnd > 0 && headEnd < buf.length && (buf[headEnd] & 0xc0) === 0x80) {
+    while (headEnd > 0 && (buf[headEnd] & 0xc0) === 0x80) headEnd -= 1
   }
-  let tail = text
-  while (Buffer.byteLength(tail, 'utf8') > tailBudget && tail.length > 0) {
-    tail = tail.slice(1)
-  }
+  let tailStart = Math.max(buf.length - tailBudget, headEnd)
+  while (tailStart < buf.length && (buf[tailStart] & 0xc0) === 0x80) tailStart += 1
+  const head = buf.subarray(0, headEnd).toString('utf8')
+  const tail = buf.subarray(tailStart).toString('utf8')
   const out = `${head}${marker}${tail}`
   return { text: out, bytes: Buffer.byteLength(out, 'utf8'), truncated: true }
 }

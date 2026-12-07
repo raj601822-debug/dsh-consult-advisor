@@ -70,3 +70,15 @@ test('不再拒绝"看起来像 JSON"的输入（散文协议不解析结构）'
   assert.equal(parsed.ok, true)
   assert.equal(parsed.text, '{"verdict":"on_track"}')
 })
+
+test('中文散文裁决归类：支持正常放行、信息不足与带风险转折防误判', () => {
+  assert.equal(parseAdvisorOutput('一切正常，所有需求均已满足，无需修改。').verdict, 'on_track')
+  assert.equal(parseAdvisorOutput('整体正常，目前未发现明显问题，可以直接交付。').verdict, 'on_track')
+  assert.equal(parseAdvisorOutput('信息不足：对话里看不到测试输出，无法判断是否已修复。').verdict, 'insufficient_evidence')
+  assert.equal(parseAdvisorOutput('当前证据不足，难以判断该迁移脚本是否安全。').verdict, 'insufficient_evidence')
+  assert.equal(
+    parseAdvisorOutput('1. 需求核对：整体正常。\n2. 风险：但是存在并发竞态问题，需要修复锁粒度。').verdict,
+    'issues_found',
+    '前半句说正常但后文明确指出风险时不应误判为 on_track',
+  )
+})

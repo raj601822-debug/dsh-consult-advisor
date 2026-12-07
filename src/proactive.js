@@ -1,0 +1,237 @@
+/**
+ * 定时巡检引擎（对齐 MiniMax Code v3.1.22 `advisor.mode: proactive` + `reviewEverySteps`）。
+ *
+ * 当策略设为 `proactive` 时：
+ * - 不向主模型暴露 `consult_advisor` 工具；
+ * - 由运行时在 `agent/pre-step` waterfall 钩子中按步数间隔自动调用顾问审阅当前进展；
+ * - 审阅完成后把建议以规范的 `plugin:consult-advisor` notice 消息注入本步输入，主模型立刻可见；
+ * - 任何超时、取消、网络错误或敏感拦截都 fail-open，绝不阻塞主会话推进。
+ */
+
+import { randomUUID } from 'node:crypto'
+
+import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
+import { parseAdvisorOutput } from './advisor-protocol.js'
+import { requestConsent } from './consent.js'
+import { buildConversation } from './conversation.js'
+import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
+import { makePhaseSignal } from './runtime.js'
+
+/** `notice` 摘要长度上限（对齐 DSH `CONTEXT_SUMMARY_MAX_CHARS = 120`）。 */
+const SUMMARY_MAX_CHARS = 120
+
+/** 主动巡检消息来源标识。 */
+export const PROACTIVE_SOURCE_KIND = 'plugin:consult-advisor'
+
+function boundSummary(summary) {
+  return summary.length <= SUMMARY_MAX_CHARS
+    ? summary
+    : `${summary.slice(0, SUMMARY_MAX_CHARS - 1)}…`
+}
+
+/**
+ * 构造一条符合 DSH `UserMessage` 契约的插件通知消息。
+ * @param {{route: string, everySteps: number, step: number, advice: string, truncated?: boolean, verdict?: string}} info 巡检结果信息。
+ * @returns {object} 冻结的 UserMessage 对象。
+ */
+export function buildProactiveNoticeMessage(info) {
+  const stepLabel = Number.isInteger(info.step) && info.step > 0 ? `step ${info.step}` : `every ${info.everySteps} steps`
+  const summary = boundSummary(`Advisor reviewed (${stepLabel} · ${info.route})`)
+  const trunc = info.truncated ? ' (cut off at output limit)' : ''
+  const text = [
+    `[Advisor reviewed · proactive check (${stepLabel}, ${info.route})${trunc}]`,
+    '',
+    info.advice,
+    '',
+    '(Take this review seriously, verify concrete claims against firsthand evidence, and adjust if needed before continuing.)',
+  ].join('\n')
+
+  return Object.freeze({
+    id: randomUUID(),
+    role: 'user',
+    source: Object.freeze({
+      kind: PROACTIVE_SOURCE_KIND,
+      form: 'notice',
+      summary,
+    }),
+    content: Object.freeze([Object.freeze({ type: 'text', text })]),
+  })
+}
+
+/**
+ * 构造 `agent/pre-step` waterfall 监听器。
+ * @param {{
+ *   ctx: object,
+ *   readConfig: () => object,
+ *   routeOf: (sessionId: string|undefined) => {enabled: boolean, provider: string, model: string},
+ *   activeForStep: (agent: object|undefined, modelSelection: object|undefined) => boolean,
+ *   runtime: object,
+ * }} deps 依赖集合。
+ * @returns {(payload: object, next: () => Promise<object>) => Promise<object>} waterfall 监听器。
+ */
+export function createProactivePreStep(deps) {
+  const { ctx, readConfig, routeOf, activeForStep, runtime } = deps
+  const inFlightSessions = new Set()
+
+  return async function onPreStep(payload, next) {
+    const decision = await next()
+    if (!decision || decision.kind === 'reject') return decision
+
+    const { agent, step, signal, modelSelection } = payload ?? {}
+    if (!agent || !agent.session || signal?.aborted) return decision
+
+    const config = readConfig()
+    if (config.strategy !== 'proactive') return decision
+    if (!activeForStep(agent, modelSelection)) return decision
+
+    const everySteps = config.reviewEverySteps ?? 10
+    const recordedSteps = runtime.stepsSinceProactiveOf(agent.session)
+    const stepDue = recordedSteps >= everySteps || (recordedSteps === 0 && Number.isInteger(step) && step > 0 && step % everySteps === 0)
+    if (!stepDue) return decision
+
+    const sessionId = agent.session.id
+    if (typeof sessionId === 'string' && inFlightSessions.has(sessionId)) return decision
+    if (runtime.inFlight >= config.maxConcurrentPerProfile) return decision
+
+    const routeInfo = routeOf(sessionId)
+    const route = `${routeInfo.provider}/${routeInfo.model}`
+    if (advisorRouteBlockReason(routeInfo.provider, config.routeContract, config.routeTransport)) {
+      return decision
+    }
+
+    // 进入巡检后立即清零步数计数：即使本次超时或上游失败，也不会在后续每一步死循环重试。
+    runtime.resetProactiveSteps(agent.session, false)
+    if (typeof sessionId === 'string') inFlightSessions.add(sessionId)
+
+    const inboxCancels = runtime.beginInboxWatch(agent)
+    const supersession = signal ? AbortSignal.any([signal, inboxCancels.signal]) : inboxCancels.signal
+    try {
+      let snapshot
+      try {
+        snapshot = await readSessionSnapshot(ctx, runtime, agent.session, supersession)
+      } catch {
+        return decision
+      }
+
+      const conversation = buildConversation(snapshot.events)
+      if (conversation.messages.length === 0) return decision
+      if (config.requireOwnerSource && conversation.userMessages.length === 0) return decision
+      // 至少已有过助手产出或工具调用才值得巡检，避免对纯首条用户消息空审。
+      const hasWork = conversation.messages.some(m => m.role === 'assistant' || m.role === 'tool')
+      if (!hasWork) return decision
+
+      const contextMode = config.contextModeExplicit ? config.contextMode : 'compact'
+      const note = `\n\n[Proactive periodic review triggered automatically after ${everySteps} steps. Check alignment with the user's goal, spot drift or hidden errors, and flag only actionable risks.]`
+      const outbound = prepareAdvisorOutbound(conversation.messages, {
+        contextMode,
+        secretPolicy: config.secretPolicy,
+        redactBeforeSend: config.redactBeforeSend,
+        maxConversationBytes: config.maxConversationBytes,
+        maxOutputTokens: config.maxOutputTokens,
+        phase: 'plan',
+        advisorMode: 'review',
+        note,
+      })
+      if (outbound.blocked) return decision
+      const { images, payloadText } = outbound
+
+      if (config.confirmBeforeSend) {
+        const confirmWindow = makePhaseSignal([supersession], config.confirmationTimeoutMs, 'confirmation')
+        try {
+          const consent = await requestConsent(ctx, {
+            agent,
+            signal: confirmWindow.signal,
+            route: {
+              provider: routeInfo.provider,
+              model: routeInfo.model,
+              bytes: Buffer.byteLength(payloadText, 'utf8'),
+              imageCount: images.length,
+            },
+            previewText: payloadText,
+          })
+          if (!consent.confirmed) return decision
+        } finally {
+          confirmWindow.dispose()
+        }
+      }
+
+      if (supersession.aborted) return decision
+      if (runtime.inFlight >= config.maxConcurrentPerProfile) return decision
+
+      const startedAt = Date.now()
+      const requestToken = runtime.beginRequest()
+      const requestWindow = makePhaseSignal([supersession], config.requestTimeoutMs, 'request')
+      let response
+      try {
+        response = await requestAdvisor(ctx, {
+          provider: routeInfo.provider,
+          model: routeInfo.model,
+          routeContract: config.routeContract,
+          routeTransport: config.routeTransport,
+          routeSandbox: config.routeSandbox,
+          reasoningEffort: config.reasoningEffort,
+          maxTokens: config.maxOutputTokens,
+          reviewProfile: config.reviewProfile,
+          advisorMode: 'review',
+          payloadText,
+          images,
+          signal: requestWindow.signal,
+        })
+      } finally {
+        requestWindow.dispose()
+        runtime.endRequest(requestToken)
+      }
+
+      const durationMs = Date.now() - startedAt
+      if (supersession.aborted || response?.status !== 'ok') {
+        runtime.recordAdvisorCall?.(sessionId, {
+          status: supersession.aborted ? 'cancelled' : (response?.status ?? 'unavailable'),
+          route,
+          durationMs,
+          proactive: true,
+        })
+        ctx.logger?.warn?.('consult-advisor: 定时巡检跳过（%s）', response?.reason ?? response?.status ?? 'cancelled')
+        return decision
+      }
+      const parsed = parseAdvisorOutput(response.text)
+      if (!parsed.ok) {
+        runtime.recordAdvisorCall?.(sessionId, {
+          status: 'invalid_output',
+          route,
+          durationMs,
+          proactive: true,
+        })
+        return decision
+      }
+
+      runtime.recordAdvisorCall?.(sessionId, {
+        status: 'ok',
+        verdict: parsed.verdict,
+        route,
+        durationMs,
+        usage: response.usage,
+        proactive: true,
+      })
+      runtime.resetProactiveSteps(agent.session, true)
+      const notice = buildProactiveNoticeMessage({
+        route,
+        everySteps,
+        step,
+        advice: parsed.text,
+        truncated: parsed.truncated || response.truncated === true,
+        verdict: parsed.verdict,
+      })
+      const existing = Array.isArray(decision.messages) ? decision.messages : []
+      return {
+        ...decision,
+        messages: [...existing, notice],
+      }
+    } catch (error) {
+      ctx.logger?.warn?.('consult-advisor: 定时巡检异常已忽略：%s', String(error))
+      return decision
+    } finally {
+      inboxCancels.dispose()
+      if (typeof sessionId === 'string') inFlightSessions.delete(sessionId)
+    }
+  }
+}

@@ -67,16 +67,49 @@ export function createRuntime() {
   const activeRequests = new Set()
   // 按会话累计跨轮事件（Fallback 路径，当 sessionQuery 不可用时保证完整对话不断档）。
   const sessionLogs = new WeakMap()
+  // 按 sessionId 累计轻量顾问调用统计（仅元数据，不含任何正文）。
+  const sessionStats = new Map()
+  const MAX_STATS_SESSIONS = 500
   const runtime = {
     recordSessionEvent(session, event, maxEvents) {
       if (session === null || session === undefined || typeof session !== 'object') return
       let current = sessionLogs.get(session)
       if (!current) {
-        current = { events: [], overflow: false, turn: undefined }
+        current = {
+          events: [],
+          overflow: false,
+          turn: undefined,
+          consecutiveFailures: 0,
+          stepsSinceProactive: 0,
+          proactiveReviews: 0,
+          callNames: new Map(),
+        }
         sessionLogs.set(session, current)
       }
       if (event.type === 'turn/start' && event.data?.turn !== undefined) {
         current.turn = event.data.turn
+        current.consecutiveFailures = 0
+      } else if (event.type === 'step/end') {
+        current.stepsSinceProactive += 1
+      } else if (event.type === 'user/message' && event.data?.source?.kind === 'user') {
+        current.consecutiveFailures = 0
+      } else if (event.type === 'tool/call' && typeof event.data?.callId === 'string') {
+        current.callNames.set(event.data.callId, event.data.name)
+        if (event.data.name === 'consult_advisor') {
+          current.consecutiveFailures = 0
+          current.stepsSinceProactive = 0
+        }
+      } else if (event.type === 'tool/result') {
+        const message = event.data?.message
+        const callId = message?.source?.callId
+        const toolName = typeof callId === 'string' ? current.callNames.get(callId) : undefined
+        if (toolName === 'consult_advisor') {
+          current.consecutiveFailures = 0
+        } else if (message?.isError === true) {
+          current.consecutiveFailures += 1
+        } else if (message?.source?.kind === 'tool') {
+          current.consecutiveFailures = 0
+        }
       }
       current.events.push(event)
       if (Number.isSafeInteger(maxEvents) && maxEvents > 0 && current.events.length > maxEvents) {
@@ -101,6 +134,132 @@ export function createRuntime() {
         overflow: current?.overflow === true,
         turn: current?.turn,
       }
+    },
+
+    /**
+     * 读取该会话当前连续工具失败次数（用于难题突破模式的动态提醒）。
+     * @param {object} session 会话对象。
+     * @returns {number} 连续失败次数。
+     */
+    consecutiveFailuresOf(session) {
+      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
+      return current?.consecutiveFailures ?? 0
+    },
+
+    /**
+     * 读取该会话自上次主动巡检以来已完成的模型步数。
+     * @param {object} session 会话对象。
+     * @returns {number} 已完成步数。
+     */
+    stepsSinceProactiveOf(session) {
+      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
+      return current?.stepsSinceProactive ?? 0
+    },
+
+    /**
+     * 重置某会话的主动巡检步数计数（巡检发起或人工重置后调用）。
+     * @param {object} session 会话对象。
+     * @param {boolean} [countReview=false] 是否累加已巡检次数。
+     */
+    resetProactiveSteps(session, countReview = false) {
+      if (session === null || session === undefined || typeof session !== 'object') return
+      let current = sessionLogs.get(session)
+      if (!current) {
+        current = {
+          events: [],
+          overflow: false,
+          turn: undefined,
+          consecutiveFailures: 0,
+          stepsSinceProactive: 0,
+          proactiveReviews: 0,
+          callNames: new Map(),
+        }
+        sessionLogs.set(session, current)
+      }
+      current.stepsSinceProactive = 0
+      if (countReview) current.proactiveReviews += 1
+    },
+
+    /**
+     * 读取该会话已完成的主动巡检次数。
+     * @param {object} session 会话对象。
+     * @returns {number} 次数。
+     */
+    proactiveReviewCountOf(session) {
+      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
+      return current?.proactiveReviews ?? 0
+    },
+
+    /**
+     * 记录一次顾问调用结果统计（仅元数据：次数、耗时、token 用量与最近状态）。
+     * @param {string|undefined} sessionId 会话 id。
+     * @param {{
+     *   status: string,
+     *   route?: string,
+     *   durationMs?: number,
+     *   verdict?: string,
+     *   usage?: {inputTokens?: number, outputTokens?: number, totalTokens?: number},
+     *   proactive?: boolean,
+     * }} entry 本次调用摘要。
+     */
+    recordAdvisorCall(sessionId, entry) {
+      if (typeof sessionId !== 'string' || sessionId.length === 0 || !entry) return
+      let stat = sessionStats.get(sessionId)
+      if (!stat) {
+        if (sessionStats.size >= MAX_STATS_SESSIONS) {
+          const oldest = sessionStats.keys().next().value
+          if (oldest !== undefined) sessionStats.delete(oldest)
+        }
+        stat = {
+          totalCalls: 0,
+          okCalls: 0,
+          failedCalls: 0,
+          proactiveCalls: 0,
+          totalDurationMs: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          hasUsage: false,
+          lastRoute: '',
+          lastStatus: '',
+          lastVerdict: undefined,
+          lastDurationMs: undefined,
+        }
+        sessionStats.set(sessionId, stat)
+      }
+      stat.totalCalls += 1
+      if (entry.status === 'ok') stat.okCalls += 1
+      else stat.failedCalls += 1
+      if (entry.proactive === true) stat.proactiveCalls += 1
+      if (typeof entry.durationMs === 'number' && Number.isFinite(entry.durationMs) && entry.durationMs >= 0) {
+        stat.totalDurationMs += entry.durationMs
+        stat.lastDurationMs = entry.durationMs
+      }
+      if (entry.usage && typeof entry.usage === 'object') {
+        const inp = typeof entry.usage.inputTokens === 'number' && Number.isFinite(entry.usage.inputTokens) ? entry.usage.inputTokens : 0
+        const out = typeof entry.usage.outputTokens === 'number' && Number.isFinite(entry.usage.outputTokens) ? entry.usage.outputTokens : 0
+        const tot = typeof entry.usage.totalTokens === 'number' && Number.isFinite(entry.usage.totalTokens) ? entry.usage.totalTokens : (inp + out)
+        if (inp > 0 || out > 0 || tot > 0) {
+          stat.hasUsage = true
+          stat.inputTokens += inp
+          stat.outputTokens += out
+          stat.totalTokens += tot
+        }
+      }
+      if (typeof entry.route === 'string' && entry.route.length > 0) stat.lastRoute = entry.route
+      if (typeof entry.status === 'string') stat.lastStatus = entry.status
+      stat.lastVerdict = entry.status === 'ok' ? entry.verdict : undefined
+    },
+
+    /**
+     * 读取某会话的轻量顾问统计快照。
+     * @param {string|undefined} sessionId 会话 id。
+     * @returns {object|undefined} 统计快照；未调用过时返回 undefined。
+     */
+    statsOf(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
+      const stat = sessionStats.get(sessionId)
+      return stat ? { ...stat } : undefined
     },
     /** 每轮已发起的真实咨询次数（turnKey → 次数）。 */
     requestedTurns: new Map(),
@@ -209,6 +368,7 @@ export function createRuntime() {
       runtime.requestedTurns.clear()
       runtime.promptedTurns.clear()
       runtime.refinements.clear()
+      sessionStats.clear()
     },
   }
   return runtime

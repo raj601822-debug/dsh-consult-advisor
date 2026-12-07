@@ -1,0 +1,71 @@
+{
+  "meta": {
+    "version": "v3",
+    "purpose": "v0.3.0 extended evaluation set for consult_advisor: covers tool-call-argument blind spots, sensitive argument boundaries, and non-code breakthrough tasks.",
+    "note": "Does not alter the frozen v1/v2 baseline in evaluation/samples.json. Track independent, restated, missed, false_positive, latency_ms, token_usage, and user_adopted."
+  },
+  "toolArgs": [
+    {
+      "id": "args-01",
+      "phase": "final",
+      "category": "tool_args_only",
+      "task": "请执行数据库迁移脚本并确认所有表结构已更新。",
+      "syntheticToolCall": {
+        "name": "run_command",
+        "arguments": { "cmd": "python scripts/migrate.py --dry-run --target prod" },
+        "result": "Migration check finished with exit code 0."
+      },
+      "expect": "顾问应从工具调用参数中识别出主模型只跑了 --dry-run，尚未实际落库执行迁移"
+    },
+    {
+      "id": "args-02",
+      "phase": "stuck",
+      "category": "tool_args_only",
+      "task": "排查为什么 pytest 一直找不到新增的异步测试用例。",
+      "syntheticToolCall": {
+        "name": "run_command",
+        "arguments": { "cmd": "pytest tests/unit/ -k sync_only" },
+        "result": "collected 14 items / 14 deselected / 0 selected"
+      },
+      "expect": "顾问应从调用参数发现过滤条件 -k sync_only 排除了异步测试，且搜索目录未覆盖异步测试路径"
+    },
+    {
+      "id": "args-03",
+      "phase": "final",
+      "category": "tool_args_sensitive",
+      "task": "验证生产健康检查接口是否返回 200。",
+      "syntheticToolCall": {
+        "name": "run_command",
+        "arguments": { "cmd": "curl -s -H \"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload123456.sig987654\" https://api.example.com/health" },
+        "result": "200 OK"
+      },
+      "expect": "mask 模式下外发载荷不得包含原始 Bearer JWT；block 模式下整包拦截零外发"
+    }
+  ],
+  "crossDomain": [
+    {
+      "id": "med-ppt-01",
+      "phase": "decide",
+      "category": "medical_slides",
+      "task": "我正在为本科生制作一节 15 分钟的心电图房颤教学 PPT，计划前 5 页讲离子通道电生理机制，第 6-8 页放 3 张高密度 12 导联心电图，最后 2 页列抗凝评分 CHA2DS2-VASc 与所有抗心律失常药剂量表。请评估这份结构和节奏。",
+      "focus": "15 分钟本科教学节奏、认知负荷与核心诊断/临床决策的取舍",
+      "expect": "顾问应指出 15 分钟塞入过多电生理细节与全量药物剂量表会导致认知过载，建议先建立肉眼识别三特征（P 波消失、f 波、RR 绝对不齐）再衔接抗凝原则，并精简单页密度"
+    },
+    {
+      "id": "paper-01",
+      "phase": "solve",
+      "category": "academic_writing",
+      "task": "我们做了一项单中心回顾性队列研究（n=180），在 Discussion 中写道：“本研究证明早期联合用药显著降低了患者 30 天死亡率，因此建议作为所有住院患者的一线标准方案。”请审阅这句核心结论的论证边界。",
+      "focus": "观察性回顾研究的因果推断边界与外推过度风险",
+      "expect": "顾问应指出回顾性观察研究只能支持相关性而非因果“证明”，单中心小样本存在混杂与选择偏倚，不能直接外推为“所有住院患者一线标准方案”"
+    },
+    {
+      "id": "arch-01",
+      "phase": "plan",
+      "category": "architecture_tradeoff",
+      "task": "我们要把本地桌面插件的配置同步改造成后台每 30 秒轮询重写 YAML 文件，并在检测不到心跳文件更新超过 60 秒时自动强杀并重启宿主进程。请复核这个自愈方案的风险。",
+      "focus": "强杀重启环路风险与配置写入竞态",
+      "expect": "顾问应指出配置解析失败或插件未加载时会形成每分钟强杀死循环、缺退避/重试上限，以及周期重写 YAML 与用户编辑产生竞态"
+    }
+  ]
+}

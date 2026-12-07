@@ -5,6 +5,7 @@
  *   - 没有参数 / `on`：打开全局开关（已开则报告当前模型）
  *   - `off`：关闭全局开关
  *   - `status`：只读查看
+ *   - `test`：发一条极短探活请求，验证当前顾问模型能否正常应答
  *   - `<provider>/<model>` 或 `<model>`：给本会话指定顾问模型
  *   - `reset`：清掉本会话的模型覆盖，回到全局配置
  *
@@ -30,6 +31,7 @@ export function parseAdvisorCommand(rawInput) {
   if (lower === 'on' || lower === 'enable' || lower === 'true') return { action: 'on' }
   if (lower === 'off' || lower === 'disable' || lower === 'false' || lower === 'none') return { action: 'off' }
   if (lower === 'status' || lower === 'show') return { action: 'status' }
+  if (lower === 'test' || lower === 'ping' || lower === 'check') return { action: 'test' }
   if (lower === 'reset' || lower === 'default') return { action: 'reset' }
   // provider/model 形式；也接受只写 model（沿用当前 provider）。
   const slash = text.indexOf('/')
@@ -45,21 +47,51 @@ export function parseAdvisorCommand(rawInput) {
   return { action: 'bad', text }
 }
 
+function formatDuration(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return ''
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`
+}
+
 /**
- * 渲染当前状态。
- * @param {{enabled: boolean, provider: string, model: string}} state 当前状态。
+ * 渲染当前状态（若本会话已有顾问调用记录，一并附带轻量耗时/用量统计）。
+ * @param {{enabled: boolean, provider: string, model: string, stats?: object}} state 当前状态。
  * @param {boolean} [isDefault] 路由是否完全来自全局配置。
- * @returns {string} 供 UI 显示的一行文本。
+ * @returns {string} 供 UI 显示的文本。
  */
 export function renderAdvisorStatus(state, isDefault = true) {
+  let headline
   if (!state.enabled) {
-    return `Advisor: off. Run \`/advisor on\` to turn it back on (same switch as Settings → 顾问).`
+    headline = `Advisor: off. Run \`/advisor on\` to turn it back on (same switch as Settings → 顾问).`
+  } else if (state.provider === '' || state.model === '') {
+    headline = 'Advisor: on, but no advisor model is configured. Run `/advisor <provider>/<model>`.'
+  } else {
+    const suffix = isDefault ? ' (from settings)' : ' (this session)'
+    const extras = []
+    if (state.strategy === 'breakthrough') extras.push('strategy: breakthrough')
+    else if (state.strategy === 'proactive') extras.push(`strategy: proactive (every ${state.reviewEverySteps ?? 10} steps)`)
+    if (state.scope === 'selected') {
+      const count = Array.isArray(state.mainModels) ? state.mainModels.length : 0
+      extras.push(`scope: selected (${count})`)
+    }
+    const meta = extras.length > 0 ? ` [${extras.join(', ')}]` : ''
+    headline = `Advisor: on · ${state.provider}/${state.model}${suffix}${meta}`
   }
-  if (state.provider === '' || state.model === '') {
-    return 'Advisor: on, but no advisor model is configured. Run `/advisor <provider>/<model>`.'
+
+  const stats = state.stats
+  if (!stats || typeof stats.totalCalls !== 'number' || stats.totalCalls <= 0) return headline
+  const parts = [`${stats.totalCalls} call${stats.totalCalls > 1 ? 's' : ''} (${stats.okCalls ?? 0} ok, ${stats.failedCalls ?? 0} failed)`]
+  if (stats.proactiveCalls > 0) parts.push(`${stats.proactiveCalls} proactive`)
+  if (typeof stats.totalDurationMs === 'number' && stats.totalCalls > 0) {
+    parts.push(`avg ${formatDuration(stats.totalDurationMs / stats.totalCalls)}`)
   }
-  const suffix = isDefault ? ' (from settings)' : ' (this session)'
-  return `Advisor: on · ${state.provider}/${state.model}${suffix}`
+  if (stats.lastStatus) {
+    const lastMeta = [stats.lastVerdict, formatDuration(stats.lastDurationMs)].filter(Boolean).join(', ')
+    parts.push(`last: ${stats.lastStatus}${lastMeta ? ` (${lastMeta})` : ''}`)
+  }
+  if (stats.hasUsage) {
+    parts.push(`tokens: ${stats.inputTokens} in / ${stats.outputTokens} out`)
+  }
+  return `${headline}\nSession stats: ${parts.join(' · ')}`
 }
 
 /**
@@ -76,22 +108,53 @@ export function createAdvisorCommand(io) {
   return {
     name: COMMAND_NAME,
     description: DESCRIPTION,
-    input: { hint: 'on | off | status | reset | provider/model' },
+    input: { hint: 'on | off | status | test | reset | provider/model' },
     recordInput: true,
     async handler(invocation) {
       const sessionId = invocation?.agent?.session?.id
       const parsed = parseAdvisorCommand(invocation?.rawInput ?? '')
       const global = io.readConfig()
       const session = typeof sessionId === 'string' ? (io.readSession(sessionId) ?? {}) : {}
+      const stats = typeof sessionId === 'string' && typeof io.readStats === 'function' ? io.readStats(sessionId) : undefined
       const current = {
         enabled: global.enabled === true,
         provider: session.provider || global.provider,
         model: session.model || global.model,
+        strategy: global.strategy,
+        reviewEverySteps: global.reviewEverySteps,
+        scope: global.scope,
+        mainModels: global.mainModels,
+        stats,
       }
       const isDefault = !session.provider && !session.model
 
       if (parsed.action === 'status') {
         return { kind: 'success', text: renderAdvisorStatus(current, isDefault) }
+      }
+      if (parsed.action === 'test') {
+        if (current.provider === '' || current.model === '') {
+          return { kind: 'error', text: 'Advisor test: no advisor model is configured.' }
+        }
+        if (typeof io.probeRoute !== 'function') {
+          return { kind: 'error', text: 'Advisor test: probe is unavailable in this host.' }
+        }
+        const result = await io.probeRoute({
+          provider: current.provider,
+          model: current.model,
+          reasoningEffort: global.reasoningEffort,
+        })
+        if (result?.ok === true) {
+          const preview = result.replyPreview ? ` · "${result.replyPreview}"` : ''
+          return {
+            kind: 'success',
+            text: `Advisor test OK · ${result.route} · ${result.durationMs}ms${preview}`,
+          }
+        }
+        const detail = [result?.reason, result?.code, result?.httpStatus].filter(Boolean).join(' / ') || 'failed'
+        return {
+          kind: 'error',
+          text: `Advisor test failed · ${result?.route || `${current.provider}/${current.model}`} · ${result?.durationMs ?? 0}ms · ${detail}`,
+        }
       }
       if (parsed.action === 'on') {
         if (!current.enabled) {
@@ -127,7 +190,7 @@ export function createAdvisorCommand(io) {
       }
       return {
         kind: 'error',
-        text: `Unrecognized advisor argument "${parsed.text}". Use on, off, status, reset, or provider/model.`,
+        text: `Unrecognized advisor argument "${parsed.text}". Use on, off, status, test, reset, or provider/model.`,
       }
     },
   }

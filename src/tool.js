@@ -13,22 +13,24 @@
  */
 
 import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
-import { buildConversation, compactConversation, trimConversation } from './conversation.js'
+import { buildConversation } from './conversation.js'
 import { parseAdvisorOutput } from './advisor-protocol.js'
-import { PHASES, isNativeTopLevel, isPilotPreset, resolvePresetId } from './config.js'
+import { PHASES, isNativeTopLevel, isPilotPreset, isSameModel, resolvePresetId } from './config.js'
 import { CONFIRM_LABEL, payloadHash, requestConsent } from './consent.js'
-import { REVIEW_PROFILES, advisorBrevityHint } from './policy.js'
-import { maskSecrets, scanHighConfidenceSecrets, scrubText } from './redaction.js'
+import { prepareAdvisorOutbound, readSessionSnapshot, renderConversation } from './outbound.js'
+import { REVIEW_PROFILES } from './policy.js'
+import { scanHighConfidenceSecrets } from './redaction.js'
 import { buildRefinementPrompt, readConfidence, shouldRefine } from './refinement.js'
 import { buildResult, OUTPUT_SCHEMA, renderResult } from './result.js'
 import { makePhaseSignal } from './runtime.js'
 
-/** 工具描述（模型可见）。 */
+/** 工具描述（模型可见；同时兼顾不转发系统提示词的桥接主模型）。 */
 const DESCRIPTION = [
-  'Ask the advisor model to review this conversation and reply with written advice.',
-  'Use it before acting, when stuck, before changing approach, or when you believe the task is done.',
-  'The advisor sees the whole conversation including tool results; it has no tools and cannot act.',
-  'Its answer is advice you must verify yourself; you still do all the work and deliver the result.',
+  'Ask the user-configured advisor model (a second model) to review this conversation or help break through a hard problem.',
+  'Use it when stuck, facing a tricky decision or conflicting evidence, confirming a high-stakes plan/structure, or double-checking complex deliverables (coding, writing, slides, learning, or any task).',
+  'Pass a concise `focus` question when asking for help.',
+  'The advisor sees the conversation including tool results; it has no tools and cannot act.',
+  'Its answer is guidance you must verify yourself; you still do all the work and deliver the result.',
 ].join(' ')
 
 /** 工具参数 schema（原始 JSON Schema，直接交给宿主投影给模型）。 */
@@ -39,7 +41,7 @@ const PARAMETERS = {
     phase: {
       type: 'string',
       enum: [...PHASES],
-      description: 'Optional: plan before acting, stuck when blocked, pivot when changing direction, final before delivering.',
+      description: 'Optional: plan (confirm plan/structure), stuck (blocked/failing), pivot (changing direction), final (before delivering), solve (hard problem/derivation), decide (high-stakes trade-off).',
     },
     focus: {
       type: 'string',
@@ -122,28 +124,7 @@ export function createTool(
 ) {
   const read = typeof readConfig === 'function' ? readConfig : () => readConfig
   const initial = read()
-  const readSessionSnapshot = async (session, signal) => {
-    if (typeof observeTurn === 'function') return observeTurn(session)
-    const sessionQuery = typeof ctx?.get === 'function' ? ctx.get('sessionQuery') : undefined
-    if (typeof sessionQuery?.observeSession === 'function' && typeof session?.id === 'string') {
-      const observation = await sessionQuery.observeSession(session.id, { projectionMode: 'none', signal })
-      try {
-        const events = Array.isArray(observation?.events) ? [...observation.events] : []
-        let turn
-        for (let i = events.length - 1; i >= 0; i -= 1) {
-          if (events[i]?.type === 'turn/start' && events[i]?.data?.turn !== undefined) {
-            turn = events[i].data.turn
-            break
-          }
-        }
-        return { events, overflow: false, turn }
-      } finally {
-        if (typeof observation?.[Symbol.dispose] === 'function') observation[Symbol.dispose]()
-        else if (typeof observation?.dispose === 'function') observation.dispose()
-      }
-    }
-    return runtime.observeTurn(session)
-  }
+  const loadSnapshot = (session, signal) => readSessionSnapshot(ctx, runtime, session, signal, observeTurn)
   return {
     name: 'consult_advisor',
     description: DESCRIPTION,
@@ -175,9 +156,16 @@ export function createTool(
       const reviewProfile = args?.profile === 'security' || (args?.profile === undefined && config.reviewProfile === 'security')
         ? 'security'
         : 'general'
-      const contextMode = args?.context === 'compact' || (args?.context === undefined && config.contextMode === 'compact')
-        ? 'compact'
-        : 'full'
+      const advisorMode = phase === 'solve' || phase === 'decide'
+        || (config.strategy === 'breakthrough' && phase !== 'final')
+        ? 'breakthrough'
+        : 'review'
+      const defaultContextMode = config.contextModeExplicit
+        ? config.contextMode
+        : (config.strategy === 'breakthrough' ? 'compact' : config.contextMode)
+      const contextMode = args?.context === 'compact' || args?.context === 'full'
+        ? args.context
+        : defaultContextMode
 
       if (agent === undefined) return buildResult('not_applicable', { reason: 'no_agent_context' })
       if (exec.parent !== undefined) return buildResult('not_applicable', { reason: 'nested_call' })
@@ -194,6 +182,9 @@ export function createTool(
       if (typeof isLive === 'function' && !isLive(sessionId)) {
         return buildResult('not_applicable', { reason: 'advisor_off' })
       }
+      if (isSameModel(exec.modelSelection, sessionRoute)) {
+        return buildResult('not_applicable', { reason: 'same_model_as_main', route })
+      }
       if (focusText.length > 0 && scanHighConfidenceSecrets(focusText).length > 0) {
         return buildResult('blocked_content', { reason: 'focus_contains_sensitive_content', route })
       }
@@ -207,7 +198,7 @@ export function createTool(
       // 读完整会话事件（优先用宿主 sessionQuery 拿到跨轮/恢复后的全量日志）。
       let snapshot
       try {
-        snapshot = await readSessionSnapshot(agent.session, exec.signal)
+        snapshot = await loadSnapshot(agent.session, exec.signal)
       } catch {
         if (exec.signal.aborted) return buildResult('cancelled')
         return buildResult('unavailable', { reason: 'session_observation_failed' })
@@ -221,11 +212,15 @@ export function createTool(
         return buildResult('not_applicable', { reason: 'no_owner_user_message' })
       }
 
-      // 默认每轮最多允许 maxConsultationsPerTurn 次（覆盖动手前/卡住/换方向/收尾）；
+      // MiniMax 原味模式每轮默认最多 maxConsultationsPerTurn 次（4 次）；
+      // 难题突破模式默认收紧到 breakthroughMaxPerTurn（2 次）以控成本；
       // 开启改进轮次时按 maxRefinements 追加额度。
       const turnKey = `${sessionId}#${snapshot.turn ?? 'live'}`
       const refinements = runtime.refinementsOf(turnKey)
-      const baseLimit = config.maxConsultationsPerTurn ?? 4
+      const configuredMax = config.maxConsultationsPerTurn ?? 4
+      const baseLimit = config.strategy === 'breakthrough'
+        ? Math.min(configuredMax, config.breakthroughMaxPerTurn ?? 2)
+        : configuredMax
       const maxInTurn = baseLimit + (config.refineEnabled ? config.maxRefinements : 0)
       if (runtime.requestCountOf(turnKey) >= maxInTurn) {
         return buildResult('turn_limit', { route })
@@ -237,27 +232,16 @@ export function createTool(
       const inboxCancels = runtime.beginInboxWatch(agent)
       const supersession = AbortSignal.any([exec.signal, inboxCancels.signal])
       try {
-        const prepareOutbound = messages => {
-          const scoped = contextMode === 'compact' ? compactConversation(messages) : messages
-          if (config.secretPolicy === 'block') {
-            for (const message of scoped) {
-              if (scanHighConfidenceSecrets(String(message?.content ?? '')).length > 0) {
-                return { blocked: true }
-              }
-            }
-          }
-          const sanitized = config.redactBeforeSend
-            ? scoped.map(message => ({
-              ...message,
-              content: maskSecrets(scrubText(String(message?.content ?? ''))),
-            }))
-            : scoped
-          const trim = trimConversation(sanitized, config.maxConversationBytes)
-          const safeFocus = config.redactBeforeSend ? scrubText(focusText) : focusText
-          const note = safeFocus.length > 0 ? `\n\n[The other model asked you to look at: ${safeFocus}]` : ''
-          const payloadText = renderConversation(trim, phase, note, { maxOutputTokens: config.maxOutputTokens })
-          return { blocked: false, trim, images: trim.images ?? [], payloadText }
-        }
+        const prepareOutbound = messages => prepareAdvisorOutbound(messages, {
+          contextMode,
+          secretPolicy: config.secretPolicy,
+          redactBeforeSend: config.redactBeforeSend,
+          maxConversationBytes: config.maxConversationBytes,
+          maxOutputTokens: config.maxOutputTokens,
+          phase,
+          advisorMode,
+          focusText,
+        })
 
         const outbound = prepareOutbound(conversation.messages)
         if (outbound.blocked) {
@@ -313,7 +297,7 @@ export function createTool(
           // 复核：确认之后会话必须还是同一份字节与图片。
           let again
           try {
-            again = await readSessionSnapshot(agent.session, supersession)
+            again = await loadSnapshot(agent.session, supersession)
           } catch {
             if (supersession.aborted) return buildResult('cancelled', { route })
             return buildResult('unavailable', { reason: 'session_observation_failed' })
@@ -346,6 +330,7 @@ export function createTool(
             reasoningEffort: config.reasoningEffort,
             maxTokens: config.maxOutputTokens,
             reviewProfile,
+            advisorMode,
             payloadText,
             images,
             signal: requestWindow.signal,
@@ -361,6 +346,12 @@ export function createTool(
         if (response.status !== 'ok') {
           const rawCode = response.code ?? response.failure?.code
           const code = typeof rawCode === 'string' && /^[A-Z0-9_]{1,64}$/.test(rawCode) ? rawCode : undefined
+          runtime.recordAdvisorCall?.(sessionId, {
+            status: response.status,
+            route,
+            durationMs,
+            proactive: false,
+          })
           void writeDiag('route_failure', {
             route,
             status: response.status,
@@ -374,10 +365,26 @@ export function createTool(
           void writeDiag('route_observation', { route, observation: response.observation })
         }
         // 晚到的结果一律丢弃：会话已经变了，旧建议不该进上下文。
-        if (superseded) return buildResult('cancelled', { reason: 'superseded_while_streaming', route, durationMs })
+        if (superseded) {
+          runtime.recordAdvisorCall?.(sessionId, {
+            status: 'cancelled',
+            route,
+            durationMs,
+            proactive: false,
+          })
+          return buildResult('cancelled', { reason: 'superseded_while_streaming', route, durationMs })
+        }
 
         const parsed = parseAdvisorOutput(response.text)
-        if (!parsed.ok) return buildResult('invalid_output', { reason: parsed.reason, route, durationMs })
+        if (!parsed.ok) {
+          runtime.recordAdvisorCall?.(sessionId, {
+            status: 'invalid_output',
+            route,
+            durationMs,
+            proactive: false,
+          })
+          return buildResult('invalid_output', { reason: parsed.reason, route, durationMs })
+        }
 
         // 改进轮次：顾问自评完成度低于阈值时附跟进提示，并放宽本轮额度。
         const confidence = readConfidence(parsed.text)
@@ -400,6 +407,14 @@ export function createTool(
           : undefined
 
         const sanitizedUsage = response.usage === undefined ? undefined : sanitizeUsage(response.usage)
+        runtime.recordAdvisorCall?.(sessionId, {
+          status: 'ok',
+          verdict: parsed.verdict,
+          route,
+          durationMs,
+          usage: sanitizedUsage,
+          proactive: false,
+        })
         void writeDiag('usage', {
           route,
           phase,
@@ -427,34 +442,5 @@ export function createTool(
   }
 }
 
-/**
- * 把裁剪后的对话渲染成一条顾问消息。
- * @param {{messages: object[], omitted: number}} trim 裁剪结果。
- * @param {string} phase 阶段。
- * @param {string} [note=''] 可选的 focus 说明。
- * @param {{maxOutputTokens?: number}} [options] 渲染选项。
- * @returns {string} 发送正文。
- */
-export function renderConversation(trim, phase, note = '', options = {}) {
-  const lines = []
-  lines.push(`[Review phase: ${phase}]`)
-  if (trim.omitted > 0) {
-    lines.push(`[${trim.omitted} earlier message(s) omitted to fit the context window]`)
-  }
-  lines.push('')
-  for (const message of trim.messages) {
-    if (message.role === 'user') lines.push(`### User\n${message.content}`)
-    else if (message.role === 'assistant') lines.push(`### Assistant\n${message.content}`)
-    else lines.push(`### Tool result (${message.name ?? 'tool'}${message.isError === true ? ', failed' : ''})\n${message.content}`)
-    lines.push('')
-  }
-  if (note.length > 0) lines.push(note.trim())
-  if (typeof options?.maxOutputTokens === 'number') {
-    lines.push('')
-    lines.push(advisorBrevityHint(options.maxOutputTokens))
-  }
-  return lines.join('\n')
-}
-
-/** 供外部引用的确认按钮文案（测试用）。 */
-export { CONFIRM_LABEL }
+/** 供外部与测试复用的渲染函数与确认按钮文案。 */
+export { renderConversation, CONFIRM_LABEL }

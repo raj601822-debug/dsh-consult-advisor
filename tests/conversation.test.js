@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { buildConversation, compactConversation, OMITTED_MARKER, splitBlocks, trimConversation } from '../src/conversation.js'
+import { buildConversation, compactConversation, formatToolArgs, OMITTED_MARKER, splitBlocks, trimConversation } from '../src/conversation.js'
+import { cutToBytes, cutToBytesKeepingEnds } from '../src/redaction.js'
 
 function events() {
   return [
@@ -124,4 +125,53 @@ test('compactConversation 压缩早期大段只读工具输出，保留改动/�
   assert.ok(compacted[4].content.includes('compacted'), '非最近两项只读输出应压缩')
   assert.equal(compacted[5].content, `latest1-${big}`, '最近第 2 条工具结果应完整保留')
   assert.equal(compacted[6].content, `latest2-${big}`, '最近第 1 条工具结果应完整保留')
+})
+
+test('tool/call 调用参数配对到 tool/result，空 {} 不附噪音，超长参数截断', () => {
+  const longQuery = 'q'.repeat(3000)
+  const conversation = buildConversation([
+    { type: 'user/message', seq: 1, data: { content: [{ type: 'text', text: '排查部署脚本' }], source: { kind: 'user' } } },
+    { type: 'tool/call', seq: 2, data: { callId: 'c1', name: 'run_command', arguments: '{"cmd":"pytest -k smoke --maxfail=1"}' } },
+    { type: 'tool/result', seq: 3, data: { message: { source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: '' }] } } },
+    { type: 'tool/call', seq: 4, data: { callId: 'c2', name: 'read', arguments: '{}' } },
+    { type: 'tool/result', seq: 5, data: { message: { source: { kind: 'tool', callId: 'c2' }, content: [{ type: 'text', text: 'ok' }] } } },
+    { type: 'tool/call', seq: 6, data: { callId: 'c3', name: 'search', arguments: { query: longQuery } } },
+    { type: 'tool/result', seq: 7, data: { message: { source: { kind: 'tool', callId: 'c3' }, content: [{ type: 'text', text: 'hits' }] } } },
+  ])
+  assert.equal(conversation.messages.length, 4)
+  assert.equal(conversation.messages[1].args, '{"cmd":"pytest -k smoke --maxfail=1"}', '即使工具正文为空，保留非空参数以便顾问发现问题')
+  assert.equal(conversation.messages[2].args, undefined, '空 {} 不附多余参数')
+  assert.ok(conversation.messages[3].args.includes('[truncated]'), '超长参数按字节预算截断')
+  assert.ok(Buffer.byteLength(conversation.messages[3].args, 'utf8') <= 2100)
+  assert.equal(formatToolArgs('  { }  '), '')
+})
+
+test('compactConversation 压缩早期只读大段输出时保留调用参数摘要', () => {
+  const big = 'line\n'.repeat(800)
+  const longArgs = JSON.stringify({ path: 'src/auth.js', pattern: 'a'.repeat(600) })
+  const compacted = compactConversation([
+    { role: 'user', content: '查认证逻辑' },
+    { role: 'tool', name: 'read_file', args: '{"path":"src/auth.js","startLine":1}', content: big, isError: false },
+    { role: 'tool', name: 'grep', args: longArgs, content: big, isError: false },
+    { role: 'tool', name: 'read_file', args: '{"path":"src/latest1.js"}', content: 'r1', isError: false },
+    { role: 'tool', name: 'read_file', args: '{"path":"src/latest2.js"}', content: 'r2', isError: false },
+  ])
+  assert.equal(compacted[1].args, '{"path":"src/auth.js","startLine":1}', '短参数完整保留')
+  assert.ok(compacted[1].content.includes('compacted'))
+  assert.ok(compacted[2].args.includes('[truncated]'), '早期只读超长参数压缩为摘要')
+  assert.ok(compacted[2].args.includes('src/auth.js'))
+})
+
+test('UTF-8 字节截断 O(1) 对齐多字节中文与 4 字节 emoji 边界，绝不产生乱码替换符', () => {
+  const sample = '中a😀文b🚀测试'
+  for (let limit = 0; limit <= Buffer.byteLength(sample, 'utf8') + 2; limit += 1) {
+    const res = cutToBytes(sample, limit)
+    assert.ok(res.bytes <= limit, `limit=${limit} 不超上限`)
+    assert.ok(!res.text.includes('\uFFFD'), `limit=${limit} 不含替换字符`)
+    assert.equal(Buffer.byteLength(res.text, 'utf8'), res.bytes)
+  }
+  const keep = cutToBytesKeepingEnds('头中文😀'.repeat(50) + '尾测试🚀'.repeat(50), 120)
+  assert.equal(keep.truncated, true)
+  assert.ok(!keep.text.includes('\uFFFD'))
+  assert.ok(keep.bytes <= 120)
 })

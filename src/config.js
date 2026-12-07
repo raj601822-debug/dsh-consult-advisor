@@ -18,6 +18,14 @@ export const DEFAULTS = Object.freeze({
   provider: '',
   model: '',
   reasoningEffort: '',
+  // 介入策略：'minimax' 节点把关；'breakthrough' 疑难会诊；'proactive' 定时巡检（对齐 MiniMax v3.1.22）。
+  strategy: 'minimax',
+  // 定时巡检间隔步数（对齐 MiniMax Code v3.1.22 reviewEverySteps，默认 10 步）。
+  reviewEverySteps: 10,
+  // 生效范围：'all' 所有主模型；'selected' 仅指定主模型（mainModels 列表）。
+  scope: 'all',
+  // 仅指定主模型时生效的主模型键列表（每项形如 "provider/model"）。
+  mainModels: Object.freeze([]),
   maxInputTokens: 6000,
   maxOutputTokens: 2048,
   // 顾问看的是完整对话；这是送给顾问的对话字节预算（超出按"保留首条+最近若干条"裁剪）。
@@ -41,6 +49,8 @@ export const DEFAULTS = Object.freeze({
   reviewProfile: 'general',
   // 单轮最多允许的咨询次数（默认 4 次，足以覆盖同一任务内"动手前/卡住/换方向/收尾"）。
   maxConsultationsPerTurn: 4,
+  // 难题突破模式下单轮默认上限（默认 2 次：一次破局 + 一次必要复核）。
+  breakthroughMaxPerTurn: 2,
   requireOwnerSource: true,
   // 改进轮次（取自 OpenHands Critic 的 iterative refinement）：
   // 顾问自评完成度低于阈值时，工具结果附跟进提示，并放宽本轮额度允许再咨询。
@@ -61,8 +71,52 @@ export const DEFAULTS = Object.freeze({
   routeSandbox: false,
 })
 
-/** 允许的审阅阶段。 */
-export const PHASES = Object.freeze(['plan', 'stuck', 'pivot', 'final'])
+/** 允许的审阅/求助阶段。 */
+export const PHASES = Object.freeze(['plan', 'stuck', 'pivot', 'final', 'solve', 'decide'])
+
+/** 允许的介入策略。 */
+export const STRATEGIES = Object.freeze(['minimax', 'breakthrough', 'proactive'])
+
+/** 允许的主模型生效范围。 */
+export const SCOPES = Object.freeze(['all', 'selected'])
+
+/**
+ * 归一化模型键（provider/model）。
+ * @param {unknown} provider 提供方。
+ * @param {unknown} model 模型 id。
+ * @returns {string} 归一化键，不完整时返回空串。
+ */
+export function normalizeModelKey(provider, model) {
+  const p = typeof provider === 'string' ? provider.trim().toLowerCase() : ''
+  const m = typeof model === 'string' ? model.trim() : ''
+  return p !== '' && m !== '' ? `${p}/${m}` : ''
+}
+
+/**
+ * 归一化主模型白名单（数组或逗号/换行分隔字符串）。
+ * @param {unknown} raw 原始值。
+ * @returns {string[]} 去重后的 "provider/model" 列表。
+ */
+export function normalizeModelList(raw) {
+  const items = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(/[\n,]+/)
+      : []
+  const out = []
+  const seen = new Set()
+  for (const item of items) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    const slash = trimmed.indexOf('/')
+    if (slash <= 0 || slash === trimmed.length - 1) continue
+    const key = normalizeModelKey(trimmed.slice(0, slash), trimmed.slice(slash + 1))
+    if (key === '' || seen.has(key)) continue
+    seen.add(key)
+    out.push(key)
+  }
+  return out
+}
 
 function positiveInt(value, fallback) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback
@@ -92,11 +146,20 @@ export function normalizeConfig(raw) {
   config.provider = text(read('provider', DEFAULTS.provider))
   config.model = text(read('model', DEFAULTS.model))
   config.reasoningEffort = text(read('reasoningEffort', DEFAULTS.reasoningEffort))
+  const rawStrategy = read('strategy', DEFAULTS.strategy)
+  config.strategy = STRATEGIES.includes(rawStrategy) ? rawStrategy : DEFAULTS.strategy
+  const rawSteps = read('reviewEverySteps', DEFAULTS.reviewEverySteps)
+  const parsedSteps = positiveInt(typeof rawSteps === 'string' ? Number(rawSteps) : rawSteps, DEFAULTS.reviewEverySteps)
+  config.reviewEverySteps = Math.max(1, Math.min(100, parsedSteps))
+  config.scope = read('scope', DEFAULTS.scope) === 'selected' ? 'selected' : 'all'
+  config.mainModels = normalizeModelList(read('mainModels', DEFAULTS.mainModels))
   config.requireOwnerSource = bool(read('requireOwnerSource', DEFAULTS.requireOwnerSource), DEFAULTS.requireOwnerSource)
   config.confirmBeforeSend = bool(read('confirmBeforeSend', DEFAULTS.confirmBeforeSend), DEFAULTS.confirmBeforeSend)
   config.redactBeforeSend = bool(read('redactBeforeSend', DEFAULTS.redactBeforeSend), DEFAULTS.redactBeforeSend)
   config.secretPolicy = read('secretPolicy', DEFAULTS.secretPolicy) === 'block' ? 'block' : 'mask'
-  config.contextMode = read('contextMode', DEFAULTS.contextMode) === 'compact' ? 'compact' : 'full'
+  const rawContextMode = read('contextMode', undefined)
+  config.contextModeExplicit = rawContextMode === 'compact' || rawContextMode === 'full'
+  config.contextMode = rawContextMode === 'compact' ? 'compact' : 'full'
   config.reviewProfile = read('reviewProfile', DEFAULTS.reviewProfile) === 'security' ? 'security' : 'general'
   config.routeContract = read('routeContract', DEFAULTS.routeContract) === 'allow-unverified' ? 'allow-unverified' : 'single-dispatch'
   config.routeTransport = read('routeTransport', DEFAULTS.routeTransport) === 'cli' ? 'cli' : ''
@@ -113,6 +176,7 @@ export function normalizeConfig(raw) {
   config.requestTimeoutMs = positiveInt(read('requestTimeoutMs', DEFAULTS.requestTimeoutMs), DEFAULTS.requestTimeoutMs)
   config.maxConcurrentPerProfile = positiveInt(read('maxConcurrentPerProfile', DEFAULTS.maxConcurrentPerProfile), DEFAULTS.maxConcurrentPerProfile)
   config.maxConsultationsPerTurn = positiveInt(read('maxConsultationsPerTurn', DEFAULTS.maxConsultationsPerTurn), DEFAULTS.maxConsultationsPerTurn)
+  config.breakthroughMaxPerTurn = positiveInt(read('breakthroughMaxPerTurn', DEFAULTS.breakthroughMaxPerTurn), DEFAULTS.breakthroughMaxPerTurn)
   config.refineEnabled = read('refineEnabled', DEFAULTS.refineEnabled) === true
   const threshold = read('refineThreshold', DEFAULTS.refineThreshold)
   config.refineThreshold = typeof threshold === 'number' && Number.isFinite(threshold)
@@ -179,4 +243,34 @@ export function isNativeTopLevel(agent) {
   if (typeof header.delegationDepth === 'number' && header.delegationDepth > 0) return false
   if (header.isSeeded === true) return false
   return true
+}
+
+/**
+ * 判断当前主模型是否与顾问模型完全相同（防自问自答）。
+ * @param {{provider?: string, model?: string}|undefined} modelSelection 当前主模型选择。
+ * @param {{provider?: string, model?: string}|undefined} route 顾问路由。
+ * @returns {boolean} 是否为同一模型。
+ */
+export function isSameModel(modelSelection, route) {
+  const mainKey = normalizeModelKey(modelSelection?.provider, modelSelection?.model)
+  const advisorKey = normalizeModelKey(route?.provider, route?.model)
+  return mainKey !== '' && advisorKey !== '' && mainKey === advisorKey
+}
+
+/**
+ * 判断当前主模型是否在顾问生效范围内。
+ *
+ * 会话内若通过 `/advisor <provider>/<model>` 手动接管了顾问模型，则无视全局主模型筛选直接放行。
+ * @param {{provider?: string, model?: string}|undefined} modelSelection 当前主模型选择。
+ * @param {typeof DEFAULTS} config 归一化配置。
+ * @param {{provider?: string, model?: string}|undefined} [sessionOverride] 会话级覆盖。
+ * @returns {boolean} 是否命中生效范围。
+ */
+export function matchesMainModel(modelSelection, config, sessionOverride) {
+  if (sessionOverride && (sessionOverride.provider || sessionOverride.model)) return true
+  if (config?.scope !== 'selected') return true
+  const currentKey = normalizeModelKey(modelSelection?.provider, modelSelection?.model)
+  if (currentKey === '') return false
+  const allowed = Array.isArray(config.mainModels) ? config.mainModels : []
+  return allowed.includes(currentKey)
 }

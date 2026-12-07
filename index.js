@@ -14,10 +14,19 @@
 
 import z from '@deepseek-ai/schemastery'
 
-import { isNativeTopLevel, isPilotPreset, normalizeConfig, resolvePresetId } from './src/config.js'
+import {
+  isNativeTopLevel,
+  isPilotPreset,
+  isSameModel,
+  matchesMainModel,
+  normalizeConfig,
+  resolvePresetId,
+} from './src/config.js'
 import { createAdvisorCommand } from './src/advisor-command.js'
 import { createAdvisorState } from './src/advisor-state.js'
-import { mainModelSection } from './src/policy.js'
+import { mainModelSection, stuckFailureNudge } from './src/policy.js'
+import { createProactivePreStep } from './src/proactive.js'
+import { probeAdvisorRoute, registerProbeRoute } from './src/probe.js'
 import { createRuntime } from './src/runtime.js'
 import { createTool } from './src/tool.js'
 
@@ -32,14 +41,22 @@ export const name = 'consult-advisor'
  * 「开关 + 顾问模型 + 推理强度」。
  */
 export const Config = z.object({
-  /** 全局开关；等价于 MiniMax 设置页的 Advisor (Beta)。 */
+  /** 全局开关；关闭时保留上次选择的顾问模型，重新打开即恢复。 */
   enabled: z.boolean().default(false).volatile(),
-  /** 顾问路由的 provider。 */
+  /** 顾问路由的 provider（无预设默认模型，记住上次选择）。 */
   provider: z.string().default('').volatile(),
-  /** 顾问路由的 model。 */
+  /** 顾问路由的 model（无预设默认模型，记住上次选择）。 */
   model: z.string().default('').volatile(),
   /** 顾问自己的推理强度；空串表示用适配器默认。 */
   reasoningEffort: z.string().default('').volatile(),
+  /** 协作模式：minimax（节点把关）、breakthrough（疑难会诊）或 proactive（定时巡检）。 */
+  strategy: z.string().default('minimax').volatile(),
+  /** 定时巡检间隔步数（对齐 MiniMax Code v3.1.22 reviewEverySteps，默认 10 步）。 */
+  reviewEverySteps: z.number().default(10).volatile(),
+  /** 生效范围：all（所有主模型）或 selected（仅指定主模型）。 */
+  scope: z.string().default('all').volatile(),
+  /** 仅指定主模型时的白名单（每项形如 "provider/model"）。 */
+  mainModels: z.array(z.string()).default([]).volatile(),
 })
 
 /**
@@ -108,18 +125,47 @@ export function apply(ctx, rawConfig) {
     if (isNativeTopLevel({ session })) runtime.recordSessionEvent(session, event, current().config.maxEvents)
   })
 
-  // 工具只对原生顶层会话可见，并且要求当前确实打开、路由齐全。
-  // `when` 每一步都会重算，所以设置页开关一改，下一步就生效。
+  /**
+   * 判断当前步骤（agent + modelSelection）是否应向主模型开放顾问。
+   * 综合校验：开关/路由有效、原生顶层会话、pilotPreset 命中、主模型生效范围命中、非主=顾问自问。
+   * @param {object|undefined} agent 宿主 agent。
+   * @param {{provider?: string, model?: string}|undefined} modelSelection 当前主模型选择。
+   * @returns {boolean} 是否开放。
+   */
+  const activeForStep = (agent, modelSelection) => {
+    const sessionId = agent?.session?.id
+    if (!live(sessionId)) return false
+    const config = current().config
+    if (agent !== undefined) {
+      if (!isPilotPreset(resolvePresetId(ctx, agent), config) || !isNativeTopLevel(agent)) return false
+    }
+    const sessionOverride = advisorState.get(sessionId)
+    if (!matchesMainModel(modelSelection, config, sessionOverride)) return false
+    if (isSameModel(modelSelection, routeOf(sessionId))) return false
+    return true
+  }
+
+  // 工具只对原生顶层会话可见，并且要求当前确实打开、路由齐全、命中主模型生效范围且非自问自答。
+  // 定时巡检（proactive）模式下不向主模型暴露工具（对齐 MiniMax v3.1.22），改由运行时在 agent/pre-step 自动巡检。
   const disposeTool = ctx.tools.register(createTool(ctx, () => current().config, runtime, undefined, advisorState, live), {
-    when: ({ agent }) => {
-      if (!live(agent?.session?.id)) return false
-      return isPilotPreset(resolvePresetId(ctx, agent), current().config) && isNativeTopLevel(agent)
+    when: ({ agent, modelSelection }) => {
+      if (current().config.strategy === 'proactive') return false
+      return activeForStep(agent, modelSelection)
     },
   })
 
-  // 提示词跟着开关走：关掉就整段消失，不再出现"提示词说有工具、工具却不在"的错位。
-  // 提示词是全局 section，所以按"全局是否开启"决定；会话级只换模型，不影响这里。
+  // 定时巡检（proactive）：在 agent/pre-step 按步数间隔自动调用顾问并注入审阅建议。
+  const disposeProactive = ctx.on('agent/pre-step', createProactivePreStep({
+    ctx,
+    readConfig: () => current().config,
+    routeOf,
+    activeForStep,
+    runtime,
+  }))
+
+  // 提示词跟着开关走：关掉就整段消失；开启后按每步组装上下文动态匹配主模型与当前策略。
   let disposePrompt
+  let disposeStuckContext
   let promptOn = false
   const syncPrompt = () => {
     const wanted = live(undefined)
@@ -130,24 +176,55 @@ export function apply(ctx, rawConfig) {
       disposePrompt = ctx.systemPrompt.section({
         name: 'consult-advisor',
         order: 10300,
-        text: mainModelSection(),
+        text: context => {
+          if (!activeForStep(context?.agent, context?.modelSelection)) return ''
+          const config = current().config
+          return mainModelSection(config.strategy, config.reviewEverySteps)
+        },
       })
+      if (typeof ctx.systemPrompt?.context === 'function') {
+        disposeStuckContext = ctx.systemPrompt.context({
+          name: 'consult-advisor-stuck-nudge',
+          order: 10300,
+          text: context => {
+            const config = current().config
+            if (config.strategy !== 'breakthrough') return ''
+            if (!activeForStep(context?.agent, context?.modelSelection)) return ''
+            const failures = runtime.consecutiveFailuresOf(context?.agent?.session)
+            return failures >= 2 ? stuckFailureNudge(failures) : ''
+          },
+        })
+      }
       promptOn = true
     } else if (!wanted && disposePrompt !== undefined) {
       disposePrompt()
       disposePrompt = undefined
+      disposeStuckContext?.()
+      disposeStuckContext = undefined
       promptOn = false
     }
   }
   syncPrompt()
 
-  // `/advisor`：与设置页同一个全局开关（对齐 MiniMax），另支持会话级换模型。
+  // `/advisor`：与设置页同一个全局开关（对齐 MiniMax），另支持会话级换模型与 `/advisor test` 测活。
   const disposeCommand = ctx.commands.register(
     createAdvisorCommand({
       readConfig: () => current().config,
       readSession: sessionId => advisorState.get(sessionId),
+      readStats: sessionId => runtime.statsOf(sessionId),
       writeSession: (sessionId, patch) => advisorState.set(sessionId, patch),
       resetSession: sessionId => advisorState.reset(sessionId),
+      probeRoute: params => {
+        const config = current().config
+        return probeAdvisorRoute(ctx, {
+          provider: params.provider,
+          model: params.model,
+          reasoningEffort: params.reasoningEffort,
+          routeContract: config.routeContract,
+          routeTransport: config.routeTransport,
+          routeSandbox: config.routeSandbox,
+        })
+      },
       writeGlobal: async patch => {
         const settings = typeof ctx.get === 'function' ? ctx.get('settings') : undefined
         if (typeof settings?.update !== 'function') return false
@@ -161,6 +238,9 @@ export function apply(ctx, rawConfig) {
       },
     }),
   )
+
+  // 设置页「测试应答」按钮走的宿主 HTTP 探活端点（仅在有 webServer 时挂载）。
+  const disposeProbeRoute = registerProbeRoute(ctx, () => current().config)
 
   // 配置改动后同步提示词：设置页保存会触发 loader/volatile-update，
   // 没触发时（例如直接改 patch）也不影响工具可见性——那个是每步现算的。
@@ -183,8 +263,11 @@ export function apply(ctx, rawConfig) {
 
   return () => {
     disposeTool()
+    disposeProactive?.()
     disposeCommand?.()
     disposePrompt?.()
+    disposeStuckContext?.()
+    disposeProbeRoute?.()
     disposeVolatile?.()
     disposeInbox()
     disposeEvents()

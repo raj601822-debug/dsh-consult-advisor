@@ -13,7 +13,7 @@ const CLIENT_PATH = path.resolve(HERE, '../client.js')
  * @param {object} react 假 React 实现。
  * @returns {object} client 模块导出。
  */
-function loadClientModule(react) {
+function loadClientModule(react, extraGlobals = {}) {
   let loaded
   const sandbox = {
     console,
@@ -24,11 +24,14 @@ function loadClientModule(react) {
     Object,
     String,
     JSON,
+    setTimeout,
     window: {
       __ModuleLoader__: {
         load(entry) { loaded = entry },
       },
+      location: { origin: 'http://127.0.0.1:3000' },
     },
+    ...extraGlobals,
   }
   const source = fs.readFileSync(CLIENT_PATH, 'utf8')
   vm.runInNewContext(source, sandbox, { filename: CLIENT_PATH })
@@ -299,17 +302,25 @@ test('scope.effect 不会把刚拿到的 form/remote/locale 句柄立即清成 n
   ])
   assert.equal(dismissed, 1)
 
-  // 设置页同样能读到配置与模型列表（先卸载前一个组件槽位，复用同一个 React 运行时）。
+  // 设置页同样能读到配置与模型列表（点击「更换模型」展开统一搜索分组选择器）。
   harness.unmount()
   const sectionReg = registrations.find(r => r.meta.name === 'settings.section')
   assert.ok(sectionReg, 'should register settings.section')
   let sectionTree = harness.render(sectionReg.component, {})
   await flush()
   sectionTree = harness.rerender()
+  const pickBtn = findNodes(sectionTree, n => n.type === 'button' && n.props?.['data-action'] === 'pick-advisor')[0]
+  assert.ok(pickBtn, 'settings should expose pick-advisor button')
+  pickBtn.props.onClick()
+  sectionTree = harness.rerender()
   const sectionTexts = collectText(sectionTree)
-  assert.ok(sectionTexts.includes('Antigravity · Gemini 4 Hydrogen'), `expected model option in settings, got ${JSON.stringify(sectionTexts)}`)
-  assert.ok(sectionTexts.includes('DeepSeek · DeepSeek V4.1'), `expected second model option in settings, got ${JSON.stringify(sectionTexts)}`)
+  assert.ok(sectionTexts.includes('Gemini 4 Hydrogen'), `expected default provider model in settings picker, got ${JSON.stringify(sectionTexts)}`)
   assert.ok(!sectionTexts.includes('没有可用的模型目录。'))
+  const sectionTabs = findNodes(sectionTree, n => n.type === 'button' && n.props?.className === 'ca-menuTab')
+  const sectionDeepseekTab = sectionTabs.find(b => collectText(b).includes('DeepSeek'))
+  sectionDeepseekTab.props.onClick()
+  sectionTree = harness.rerender()
+  assert.ok(collectText(sectionTree).includes('DeepSeek V4.1'))
 
   harness.unmount()
   ctx.dispose()
@@ -458,7 +469,7 @@ test('模型菜单在未开启时展开展示一次性提示，子代理会话�
   })
   findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-menuRow')[0].props.onClick()
   tree = harness.rerender()
-  assert.ok(collectText(tree).some(t => t.includes('完整对话')))
+  assert.ok(collectText(tree).some(t => t.includes('工具结果')))
 
   harness.unmount()
   ctx.dispose()
@@ -538,16 +549,15 @@ test('模型菜单支持按提供方分组、搜索过滤、选择思考深度�
 
   mod.apply(ctx)
 
-  // 1. 关闭状态下进入设置页，下拉框应明确显示“未开启（上次：...）”，且推理强度禁用。
+  // 1. 关闭状态下进入设置页，摘要卡应明确显示“已关闭（记住上次：...）”，且推理强度胶囊禁用。
   const sectionReg = registrations.find(r => r.meta.name === 'settings.section')
   let sectionTree = harness.render(sectionReg.component, {})
   await flush()
   sectionTree = harness.rerender()
-  const selectsOff = findNodes(sectionTree, n => n.type === 'select')
-  assert.equal(selectsOff[0].props.value, '__off__')
-  assert.ok(collectText(selectsOff[0]).some(t => t.includes('未开启（WorkBuddy Global · Hy4 flash）')))
-  assert.equal(selectsOff[1].props.value, '__off__')
-  assert.equal(selectsOff[1].props.disabled, true)
+  assert.ok(collectText(sectionTree).some(t => t.includes('已关闭（记住上次：WorkBuddy Global · Hy4 flash）')))
+  const effortOffPills = findNodes(sectionTree, n => n.type === 'button' && n.props?.className === 'ca-menuEffortPill')
+  assert.ok(effortOffPills.length >= 2)
+  assert.equal(effortOffPills[0].props.disabled, true)
   harness.unmount()
 
   // 2. 在模型菜单开启并选择思考深度、搜索模型。
@@ -611,8 +621,8 @@ test('模型菜单支持按提供方分组、搜索过滤、选择思考深度�
   tabs[0].props.onClick()
   menuTree = harness.rerender()
 
-  // 思考深度胶囊只列出 Hy4 flash 支持的默认/Low/High。
-  const effortPills = findNodes(menuTree, n => n.type === 'button' && n.props?.className === 'ca-menuEffortPill')
+  // 思考深度胶囊只列出 Hy4 flash 支持的默认/Low/High（排除策略胶囊）。
+  const effortPills = findNodes(menuTree, n => n.type === 'button' && n.props?.className === 'ca-menuEffortPill' && !n.props?.['data-menu-strategy'])
   assert.deepEqual(effortPills.map(p => collectText(p)[0]), ['默认', 'Low', 'High'])
   effortPills[1].props.onClick()
   await flush()
@@ -653,6 +663,141 @@ test('模型菜单支持按提供方分组、搜索过滤、选择思考深度�
   rootSwitch.props.onClick()
   await flush()
   assert.equal(formState.enabled, true)
+
+  harness.unmount()
+  ctx.dispose()
+})
+
+test('设置页支持测活按钮、三档策略切换与指定主模型多选', async () => {
+  const harness = createReactHarness()
+  const probeCalls = []
+  let nextProbeResponse = { ok: true, status: 'ok', route: 'custom-gpt/gpt-6.2-sol', durationMs: 1250, replyPreview: 'OK' }
+  const fakeFetch = async (url, init) => {
+    probeCalls.push({ url, body: JSON.parse(init.body) })
+    return {
+      ok: true,
+      status: 200,
+      async json() { return nextProbeResponse },
+    }
+  }
+  const mod = loadClientModule(harness.react, { fetch: fakeFetch })
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+  const formState = {
+    enabled: true,
+    provider: 'custom-gpt',
+    model: 'gpt-6.2-sol',
+    reasoningEffort: 'high',
+    strategy: 'minimax',
+    scope: 'all',
+    mainModels: [],
+  }
+  const listeners = new Set()
+  ctx.provide('configForms', {
+    get: () => ({
+      getSnapshot: () => ({ status: 'ready', writable: true, value: { ...formState } }),
+      subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      async mutate(ops) {
+        for (const op of ops) formState[op.path[0]] = op.value
+        listeners.forEach(fn => fn())
+        return true
+      },
+    }),
+  })
+  ctx.provide('remote', {
+    session: {
+      async modelCatalog() {
+        return {
+          ok: true,
+          value: {
+            groups: [
+              { id: 'custom-gpt', name: 'GPT', models: [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' }] },
+              { id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }] },
+            ],
+          },
+        }
+      },
+    },
+  })
+  ctx.provide('remote.session', {})
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+  mod.apply(ctx)
+
+  const sectionReg = registrations.find(r => r.meta.name === 'settings.section')
+  let tree = harness.render(sectionReg.component, {})
+  await flush()
+  tree = harness.rerender()
+
+  // 1. 点击「测试应答」成功回显
+  const testBtn = findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'test-advisor')[0]
+  assert.ok(testBtn)
+  testBtn.props.onClick()
+  await flush()
+  tree = harness.rerender()
+  assert.equal(probeCalls.length, 1)
+  assert.deepEqual(probeCalls[0].body, { provider: 'custom-gpt', model: 'gpt-6.2-sol', reasoningEffort: 'high' })
+  const statusNode = findNodes(tree, n => n.props?.['data-probe-status'] === 'ok')[0]
+  assert.ok(statusNode)
+  assert.ok(collectText(statusNode).join(' ').includes('应答正常'))
+
+  // 2. 测活失败时展示精确报错
+  nextProbeResponse = { ok: false, status: 'unavailable', route: 'custom-gpt/gpt-6.2-sol', durationMs: 300, reason: 'provider_error', httpStatus: 401 }
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'test-advisor')[0].props.onClick()
+  await flush()
+  tree = harness.rerender()
+  const failNode = findNodes(tree, n => n.props?.['data-probe-status'] === 'fail')[0]
+  assert.ok(failNode)
+  assert.ok(collectText(failNode).join(' ').includes('401'))
+
+  // 3. 切换策略为「疑难会诊」，再切到「定时巡检」并调整巡检步数
+  const brkBtn = findNodes(tree, n => n.type === 'button' && n.props?.['data-strategy'] === 'breakthrough')[0]
+  brkBtn.props.onClick()
+  await flush()
+  tree = harness.rerender()
+  assert.equal(formState.strategy, 'breakthrough')
+  assert.equal(findNodes(tree, n => n.props?.['data-proactive-steps'] === 'true').length, 0)
+
+  const proBtn = findNodes(tree, n => n.type === 'button' && n.props?.['data-strategy'] === 'proactive')[0]
+  assert.ok(proBtn, '应有定时巡检按钮')
+  proBtn.props.onClick()
+  await flush()
+  tree = harness.rerender()
+  assert.equal(formState.strategy, 'proactive')
+  assert.equal(findNodes(tree, n => n.props?.['data-proactive-steps'] === 'true').length, 1)
+
+  const step5Btn = findNodes(tree, n => n.type === 'button' && n.props?.['data-step-preset'] === '5')[0]
+  step5Btn.props.onClick()
+  await flush()
+  tree = harness.rerender()
+  assert.equal(formState.reviewEverySteps, 5)
+
+  // 4. 切换生效范围为「仅指定主模型」并勾选 Gemini 4 Neon
+  const selBtn = findNodes(tree, n => n.type === 'button' && n.props?.['data-scope'] === 'selected')[0]
+  selBtn.props.onClick()
+  await flush()
+  tree = harness.rerender()
+  assert.equal(formState.scope, 'selected')
+  const mainPicker = findNodes(tree, n => n.props?.['data-picker'] === 'main-models')[0]
+  assert.ok(mainPicker, '首次切到仅指定主模型且列表为空时自动展开主模型选择器')
+  const agyTab = findNodes(mainPicker, n => n.type === 'button' && n.props?.className === 'ca-menuTab')
+    .find(b => collectText(b).includes('Antigravity'))
+  agyTab.props.onClick()
+  tree = harness.rerender()
+  const neonItem = findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-menuItem')
+    .find(b => collectText(b).includes('Gemini 4 Neon'))
+  neonItem.props.onClick()
+  await flush()
+  tree = harness.rerender()
+  assert.deepEqual(JSON.parse(JSON.stringify(formState.mainModels)), ['antigravity/gemini-4-neon'])
+
+  // 5. 点击 chip 上的 × 移除已选主模型
+  const removeBtn = findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-chipRemove')[0]
+  removeBtn.props.onClick()
+  await flush()
+  assert.deepEqual(JSON.parse(JSON.stringify(formState.mainModels)), [])
 
   harness.unmount()
   ctx.dispose()

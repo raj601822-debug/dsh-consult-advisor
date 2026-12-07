@@ -69,15 +69,56 @@ function errorCode(error) {
 }
 
 /**
+ * 判断一次带图请求的失败是否像“顾问模型不支持图像输入”。
+ * @param {object} result 首次调用结果。
+ * @returns {boolean} 是否应降级纯文本重试一次。
+ */
+function isUnsupportedImageError(result) {
+  if (!result || result.status !== 'unavailable') return false
+  const haystack = [
+    result.reason,
+    result.code,
+    result.failure?.code,
+    result.failure?.message,
+  ].filter(v => typeof v === 'string').join(' ').toLowerCase()
+  if (/(?:image|vision|multimodal|modality|input_image|image_url)/i.test(haystack)
+    && /(?:unsupported|not support|invalid|cannot|does not accept|disallowed|400|bad_request)/i.test(haystack)) {
+    return true
+  }
+  return false
+}
+
+/**
  * 调用顾问路由一次并读完整个流。
  * @param {object} ctx 宿主上下文（用到 ctx.llm）。
- * @param {{provider: string, model: string, reasoningEffort?: string, maxTokens: number, payloadText: string, images?: object[], signal: AbortSignal, routeContract?: string, routeTransport?: string, routeSandbox?: boolean}} request 请求参数。
- * @returns {Promise<{status: string, reason?: string, text?: string, usage?: object, observation?: object}>} 调用结果。
+ * @param {{provider: string, model: string, reasoningEffort?: string, maxTokens: number, payloadText: string, images?: object[], signal: AbortSignal, routeContract?: string, routeTransport?: string, routeSandbox?: boolean, reviewProfile?: string, advisorMode?: string}} request 请求参数。
+ * @returns {Promise<{status: string, reason?: string, text?: string, usage?: object, observation?: object, imagesOmitted?: boolean}>} 调用结果。
  */
 export async function requestAdvisor(ctx, request) {
+  const result = await dispatchOnce(ctx, request)
+  const imageCount = Array.isArray(request.images)
+    ? request.images.filter(img => img !== null && typeof img === 'object' && img.type === 'image').length
+    : 0
+  // 跨厂商兜底：若选中的顾问模型不支持图像输入（且未处于单次派发强约束的 antigravity 路由），
+  // 自动剥离图片降级纯文本重试一次，避免顾问直接报错不可用。
+  const observed = isObservableRoute(request.provider)
+  const enforce = observed && request.routeContract !== 'allow-unverified'
+  if (imageCount > 0 && !enforce && !request.signal?.aborted && isUnsupportedImageError(result)) {
+    const fallbackNote = `\n\n[Note: ${imageCount} image(s) from the conversation were omitted because this advisor model does not accept image inputs.]`
+    const retry = await dispatchOnce(ctx, {
+      ...request,
+      images: [],
+      payloadText: `${request.payloadText}${fallbackNote}`,
+    })
+    return retry.status === 'ok' ? { ...retry, imagesOmitted: true } : retry
+  }
+  return result
+}
+
+async function dispatchOnce(ctx, request) {
   const {
     provider, model, reasoningEffort, maxTokens, payloadText, images, signal,
-    routeContract, routeTransport, routeSandbox, reviewProfile,
+    routeContract, routeTransport, routeSandbox, reviewProfile, advisorMode,
   } = request
   const routeBlock = advisorRouteBlockReason(provider, routeContract, routeTransport)
   if (routeBlock) return { status: 'unavailable', reason: routeBlock }
@@ -125,7 +166,7 @@ export async function requestAdvisor(ctx, request) {
   try {
     stream = prepared.stream({
       ...prepared.config,
-      system: buildAdvisorPolicy(reviewProfile),
+      system: buildAdvisorPolicy(reviewProfile, advisorMode),
       messages: [{ role: 'user', content: userContent }],
       tools: [],
       purpose: 'advisor',

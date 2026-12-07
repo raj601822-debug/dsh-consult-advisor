@@ -11,7 +11,7 @@ import { advisorBrevityHint, buildAdvisorPolicy } from '../src/policy.js'
  * @returns {object} 假上下文。
  */
 function fakeCtx(options = {}) {
-  const registered = { tools: [], sections: [], listeners: [], commands: [], effects: [] }
+  const registered = { tools: [], sections: [], contexts: [], listeners: [], commands: [], effects: [] }
   const services = {}
   if (options.commands !== false) {
     services.commands = {
@@ -37,6 +37,10 @@ function fakeCtx(options = {}) {
         registered.sections.push(section)
         return () => {}
       },
+      context(context) {
+        registered.contexts.push(context)
+        return () => {}
+      },
     },
     on(event, listener) {
       registered.listeners.push({ event, listener })
@@ -44,6 +48,10 @@ function fakeCtx(options = {}) {
     },
     logger: { info() {}, warn() {}, error() {} },
   }
+}
+
+function renderSectionText(section, context = {}) {
+  return typeof section.text === 'function' ? section.text(context) : section.text
 }
 
 const ENABLED = {
@@ -59,9 +67,9 @@ test('插件导出名字与依赖', () => {
   assert.deepEqual([...inject], ['tools', 'llm', 'userQuestions', 'systemPrompt', 'commands'])
 })
 
-test('设置表单只暴露四个活配置字段', () => {
+test('设置表单暴露活配置字段且不含运行限额', () => {
   const json = JSON.stringify(Config.toJSON())
-  for (const field of ['enabled', 'provider', 'model', 'reasoningEffort']) {
+  for (const field of ['enabled', 'provider', 'model', 'reasoningEffort', 'strategy', 'scope', 'mainModels']) {
     assert.ok(json.includes(`"${field}"`), `缺少字段 ${field}`)
   }
   // 运行限额不进表单：它们由 profile patch 调，不走 UI 保存路径。
@@ -118,7 +126,7 @@ test('pilotPreset 非空时只匹配该 preset', () => {
 test('提示词说明何时咨询，且没有触发词', () => {
   const ctx = fakeCtx()
   apply(ctx, ENABLED)
-  const text = ctx.registered.sections[0].text
+  const text = renderSectionText(ctx.registered.sections[0])
   assert.ok(text.includes('Before acting'))
   assert.ok(text.includes('When stuck'))
   assert.ok(text.includes('Before changing approach'))
@@ -133,7 +141,7 @@ test('工具参数 schema 是可直接投影的 JSON Schema', () => {
   apply(ctx, ENABLED)
   const { definition } = ctx.registered.tools[0]
   assert.equal(definition.parameters.type, 'object')
-  assert.deepEqual(definition.parameters.properties.phase.enum, ['plan', 'stuck', 'pivot', 'final'])
+  assert.deepEqual(definition.parameters.properties.phase.enum, ['plan', 'stuck', 'pivot', 'final', 'solve', 'decide'])
   assert.equal(definition.parameters.required, undefined)
   assert.equal(definition.output.schema.type, 'object')
   assert.deepEqual(definition.output.schema.additionalProperties, false)
@@ -147,11 +155,17 @@ test('volatile 引用配置也能读（设置页写进来的形态）', () => {
     model: ref('gemini-4-hydrogen-medium'),
     pilotPreset: ref('standard'),
     confirmBeforeSend: ref(false),
+    strategy: ref('breakthrough'),
+    scope: ref('selected'),
+    mainModels: ref(['deepseek/deepseek-flash']),
   })
   assert.equal(ok, true)
   assert.equal(config.enabled, true)
   assert.equal(config.provider, 'antigravity')
   assert.equal(config.confirmBeforeSend, false)
+  assert.equal(config.strategy, 'breakthrough')
+  assert.equal(config.scope, 'selected')
+  assert.deepEqual(config.mainModels, ['deepseek/deepseek-flash'])
 })
 
 test('设置页关掉开关后，下一步就不可见（不必重载插件）', () => {
@@ -174,10 +188,9 @@ test('设置页关掉开关后，下一步就不可见（不必重载插件）',
 })
 
 test('commands 是硬依赖：声明在 inject 里，不再靠探测', () => {
-  // cordis 里 inject 缺服务会拒绝激活，所以这里只断言声明：
-  // MiniMax 的 `/advisor` 是三条入口之一，缺它就不算对齐。
   assert.ok([...inject].includes('commands'))
 })
+
 test('/advisor 的全局开关写进 settings', async () => {
   const writes = []
   const ctx = fakeCtx({
@@ -206,11 +219,64 @@ test('提示词排在系统尾部以保护前缀缓存，并包含三项行为�
   const ctx = fakeCtx()
   apply(ctx, ENABLED)
   const section = ctx.registered.sections[0]
+  const text = renderSectionText(section)
   assert.ok(section.order >= 10300, '应排在部署后缀之后，开关时不击穿前缀缓存')
-  assert.ok(section.text.includes('Simply reading files'))
-  assert.ok(section.text.includes('passing your own checks'))
-  assert.ok(section.text.includes('reconcile'))
+  assert.ok(text.includes('Simply reading files'))
+  assert.ok(text.includes('passing your own checks'))
+  assert.ok(text.includes('reconcile'))
   assert.ok(buildAdvisorPolicy('security').includes('Trust boundaries'))
   assert.ok(advisorBrevityHint(768).includes('under 246 words'))
 })
 
+test('按主模型生效（scope=selected）与防自问自答（主模型=顾问模型）动态生效', () => {
+  const ctx = fakeCtx()
+  apply(ctx, {
+    ...ENABLED,
+    scope: 'selected',
+    mainModels: ['deepseek/deepseek-flash', 'antigravity/gemini-4-neon'],
+  })
+  const when = ctx.registered.tools[0].options.when
+  const section = ctx.registered.sections[0]
+  const agent = { session: { id: 's1', header: { agentPreset: 'pilot', delegationDepth: 0, isSeeded: false } } }
+
+  // 命中主模型列表 → 可见且注入提示词
+  assert.equal(when({ agent, modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } }), true)
+  assert.ok(renderSectionText(section, { agent, modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } }).includes('consult_advisor'))
+
+  // 未命中主模型列表 → 隐藏工具且提示词为空
+  assert.equal(when({ agent, modelSelection: { provider: 'openai', model: 'gpt-5' } }), false)
+  assert.equal(renderSectionText(section, { agent, modelSelection: { provider: 'openai', model: 'gpt-5' } }), '')
+
+  // 主模型 == 顾问模型 → 防自问跳过
+  const ctxAll = fakeCtx()
+  apply(ctxAll, { ...ENABLED, scope: 'all' })
+  const whenAll = ctxAll.registered.tools[0].options.when
+  const sectionAll = ctxAll.registered.sections[0]
+  assert.equal(whenAll({ agent, modelSelection: { provider: 'antigravity', model: 'gemini-4-hydrogen-medium' } }), false)
+  assert.equal(renderSectionText(sectionAll, { agent, modelSelection: { provider: 'antigravity', model: 'gemini-4-hydrogen-medium' } }), '')
+  assert.equal(whenAll({ agent, modelSelection: { provider: 'antigravity', model: 'gemini-4-neon' } }), true)
+})
+
+test('难题突破模式：提示词切到全场景文案，且连续工具失败 2 次后通过 PromptContext 动态提醒', () => {
+  const ctx = fakeCtx()
+  apply(ctx, { ...ENABLED, strategy: 'breakthrough' })
+  const session = { id: 's-brk', header: { agentPreset: 'pilot', delegationDepth: 0, isSeeded: false } }
+  const agent = { session }
+  const text = renderSectionText(ctx.registered.sections[0], { agent, modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } })
+  assert.ok(text.includes('academic writing'))
+  assert.ok(text.includes('slides/PPT'))
+
+  const nudgeCtx = ctx.registered.contexts.find(c => c.name === 'consult-advisor-stuck-nudge')
+  assert.ok(nudgeCtx, '应注册连续失败动态提醒 PromptContext')
+  assert.equal(nudgeCtx.text({ agent, modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } }), '')
+
+  const onEvent = ctx.registered.listeners.find(l => l.event === 'session/event').listener
+  onEvent(session, { type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c1' }, isError: true } } })
+  assert.equal(nudgeCtx.text({ agent, modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } }), '')
+  onEvent(session, { type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c2' }, isError: true } } })
+  assert.ok(nudgeCtx.text({ agent, modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } }).includes('failed in a row'))
+
+  // 成功一次后清零
+  onEvent(session, { type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c3' }, isError: false } } })
+  assert.equal(nudgeCtx.text({ agent, modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } }), '')
+})

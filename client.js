@@ -13,25 +13,59 @@ window.__ModuleLoader__.load({
     var exports = module.exports
 
     var NS = 'consult-advisor'
-    var SETTINGS_NS = 'consult-advisor:ui'
+    var PROBE_PATH = '/plugins/consult-advisor/test'
 
     var TEXT = {
       zh: {
         nav: '顾问',
         title: '顾问',
-        description: '在动手前、卡住时、换方向前和收尾时，把完整对话交给一个独立的顾问模型复核。顾问只给建议，不改文件、不跑命令。',
+        description: '把任意两个模型组成「主力 + 顾问」搭档。支持节点把关、疑难会诊与定时巡检三种模式；顾问只给建议，不改文件、不跑命令。',
         enabled: '启用顾问',
-        enabledHint: '关闭后所有对话都不使用顾问；各对话已选的顾问模型会保留，重新打开即恢复。',
+        enabledHint: '关闭后暂停顾问，上次选择的顾问模型与推理强度会自动保留，重新打开即恢复。',
         model: '顾问模型',
-        modelHint: '选一个比主模型更强、或来自不同模型家族的模型。留空表示还没选。',
+        modelHint: '不设默认模型，由你自由选择（可弱+强省额度，也可强+强跨厂商破局），记住上次选择。',
+        pickModel: '选择模型',
+        changeModel: '更换模型',
+        collapsePicker: '收起列表',
+        lastRemembered: '已关闭（记住上次：',
+        lastRememberedEnd: '）',
         effort: '推理强度',
-        effortHint: '留空表示用该适配器的默认档位。',
+        effortHint: '仅作用于顾问模型；留空表示用该适配器的默认档位。',
         effortDefault: '默认',
-        clearModel: '清除已选模型',
+        clearModel: '清除',
+        testBtn: '测试应答',
+        testingBtn: '测试中…',
+        testHint: '发一条极短探活请求，确认该顾问路由当前能正常应答。',
+        testOk: '应答正常',
+        testFail: '应答失败',
+        testNoEndpoint: '当前前端无法直连测试接口，可在对话中运行 /advisor test 测活。',
+        strategy: '协作模式',
+        strategyMinimax: '节点把关',
+        strategyMinimaxShort: '把关',
+        strategyMinimaxHint: '对齐 MiniMax Code 经典节奏：动手前、卡住、换方向、交付前四个节点介入，顾问输出约 300 词精炼三段复核。',
+        strategyBreakthrough: '疑难会诊',
+        strategyBreakthroughShort: '会诊',
+        strategyBreakthroughHint: '平时零打扰，遇到难题、关键决策、证据冲突或连续失败时请顾问会诊；覆盖编程、论文、PPT、学习等全场景，允许给出推导、结构与关键改法。',
+        strategyProactive: '定时巡检',
+        strategyProactiveShort: '巡检',
+        strategyProactiveHint: '对齐 MiniMax Code v3.1.22 主动巡检模式：不交由主模型自主调用，由运行时每隔固定步数自动请顾问审阅进展并注入建议。',
+        reviewEverySteps: '巡检间隔',
+        reviewEveryStepsHint: '每隔多少步自动请顾问巡检一次（默认 10 步，可填 1–100）。',
+        stepsUnit: '步',
+        scope: '生效范围',
+        scopeAll: '所有主模型',
+        scopeAllHint: '当前任意主模型均可触发顾问（主模型与顾问完全相同时自动跳过，避免自问自答）。',
+        scopeSelected: '仅指定主模型',
+        scopeSelectedHint: '只在你勾选的主模型上自动启用（例如 Flash / 轻量模型或指定主力）；未勾选模型零干扰，需要时仍可用 /advisor 临时接管。',
+        mainModelsManage: '勾选适用主模型',
+        mainModelsClose: '完成勾选',
+        mainModelsEmpty: '尚未勾选任何主模型，请点击上方按钮勾选。',
+        mainModelsSearch: '搜索主模型…',
+        mainModelsRemove: '移除',
         allProviders: '全部',
         searchPlaceholder: '搜索顾问模型…',
-        searchEmpty: '没有匹配的顾问模型。',
-        notice: '开启后，每次咨询都会把当前完整对话（含工具结果）发给这个模型。对话里有敏感信息时，先确认顾问模型的提供方。',
+        searchEmpty: '没有匹配的模型。',
+        notice: '开启后，顾问会看到当前对话（含工具结果与窗口内图片）并独立计费。对话含敏感信息时，先确认顾问模型的提供方。',
         unavailable: '设置暂不可写。',
         loading: '读取中…',
         menuLabel: '顾问',
@@ -45,7 +79,7 @@ window.__ModuleLoader__.load({
         menuPick: '选择顾问模型',
         menuEmpty: '没有可用的模型目录。',
         menuFailed: '读取模型目录失败。',
-        menuNotice: '开启后每次咨询将把完整对话（含工具结果、图片）发给所选模型。',
+        menuNotice: '开启后每次咨询将把对话上下文（含工具结果、图片）发给所选顾问模型。',
         searchClear: '清空搜索',
         save: '保存',
         saving: '保存中…',
@@ -55,19 +89,53 @@ window.__ModuleLoader__.load({
       en: {
         nav: 'Advisor',
         title: 'Advisor',
-        description: 'Before acting, when stuck, before changing approach, and at wrap-up, the whole conversation goes to an independent advisor model for review. The advisor only advises; it never edits files or runs commands.',
-        enabled: 'Enable the advisor',
-        enabledHint: 'Off means no conversation uses the advisor. Each conversation keeps its advisor model and gets it back when you turn this on again.',
+        description: 'Pair any main model with any advisor model — lightweight + strong or cross-vendor dual strong models. The advisor only advises; it never edits files or runs commands.',
+        enabled: 'Enable advisor',
+        enabledHint: 'Turning this off pauses consultations while remembering your last advisor model and effort.',
         model: 'Advisor model',
-        modelHint: 'Pick a model stronger than the main one, or from a different family. Empty means none is chosen yet.',
+        modelHint: 'No built-in default — pick any model you want; your last selection is remembered.',
+        pickModel: 'Pick model',
+        changeModel: 'Change',
+        collapsePicker: 'Close',
+        lastRemembered: 'Off (last: ',
+        lastRememberedEnd: ')',
         effort: 'Reasoning effort',
-        effortHint: 'Empty uses the adapter default.',
+        effortHint: 'Applies only to the advisor model. Empty uses the adapter default.',
         effortDefault: 'Default',
-        clearModel: 'Clear saved model',
+        clearModel: 'Clear',
+        testBtn: 'Test response',
+        testingBtn: 'Testing…',
+        testHint: 'Send a tiny connectivity probe to verify this advisor model responds.',
+        testOk: 'OK',
+        testFail: 'Failed',
+        testNoEndpoint: 'Probe endpoint unavailable here; run /advisor test in a chat.',
+        strategy: 'Collaboration mode',
+        strategyMinimax: 'Checkpoint Review',
+        strategyMinimaxShort: 'Review',
+        strategyMinimaxHint: 'Classic MiniMax Code rhythm: consults before acting, when stuck, before pivoting, and at wrap-up with concise ~300-word 3-part reviews.',
+        strategyBreakthrough: 'Hard-Case Consult',
+        strategyBreakthroughShort: 'Consult',
+        strategyBreakthroughHint: 'Quiet on routine work; steps in for hard problems, critical trade-offs, conflicting evidence, or repeated failures across coding, writing, slides, and study.',
+        strategyProactive: 'Periodic Patrol',
+        strategyProactiveShort: 'Patrol',
+        strategyProactiveHint: 'Matches MiniMax Code v3.1.22 proactive mode: the runtime automatically triggers an advisor review every N steps and injects advice into the conversation.',
+        reviewEverySteps: 'Review interval',
+        reviewEveryStepsHint: 'Run an automatic advisor review every N steps (default 10, range 1–100).',
+        stepsUnit: 'steps',
+        scope: 'Active main models',
+        scopeAll: 'All main models',
+        scopeAllHint: 'Available for any main model (automatically skipped when main and advisor are the exact same model).',
+        scopeSelected: 'Selected main models only',
+        scopeSelectedHint: 'Auto-enabled only on the main models you check below; other models stay untouched unless you run /advisor in a session.',
+        mainModelsManage: 'Choose main models',
+        mainModelsClose: 'Done',
+        mainModelsEmpty: 'No main models selected yet.',
+        mainModelsSearch: 'Search main models…',
+        mainModelsRemove: 'Remove',
         allProviders: 'All',
         searchPlaceholder: 'Search advisor models…',
-        searchEmpty: 'No matching advisor models.',
-        notice: 'While this is on, each consultation sends the whole conversation, tool results included, to this model. Check who provides it before using it on sensitive conversations.',
+        searchEmpty: 'No matching models.',
+        notice: 'While enabled, consultations send conversation context (including tool results and images) to the chosen advisor model.',
         unavailable: 'Settings are read-only here.',
         loading: 'Loading…',
         menuLabel: 'Advisor',
@@ -81,7 +149,7 @@ window.__ModuleLoader__.load({
         menuPick: 'Select advisor model',
         menuEmpty: 'No model catalog is available.',
         menuFailed: 'Could not read the model catalog.',
-        menuNotice: 'While on, each consultation sends the whole conversation (tool results and images included) to the chosen model.',
+        menuNotice: 'While on, consultations send conversation context (tool results and images included) to the chosen model.',
         searchClear: 'Clear search',
         save: 'Save',
         saving: 'Saving…',
@@ -95,19 +163,44 @@ window.__ModuleLoader__.load({
       return value.indexOf('zh') === 0 ? 'zh' : 'en'
     }
 
-    // 一份极小的样式表：设置页用卡片式行，模型菜单用一行 menu item。
     var CSS = [
       '.ca-card{display:flex;flex-direction:column;gap:18px;padding:4px 0 8px}',
       '.ca-row{display:flex;justify-content:space-between;align-items:center;gap:24px}',
-      '.ca-title{font-size:14px;line-height:20px}',
-      '.ca-hint{color:var(--dsw-alias-label-secondary,#777);margin-top:4px;font-size:12px;line-height:18px;max-width:520px}',
+      '.ca-section{display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.2))}',
+      '.ca-title{font-size:14px;line-height:20px;font-weight:500}',
+      '.ca-hint{color:var(--dsw-alias-label-secondary,#777);margin-top:3px;font-size:12px;line-height:18px;max-width:560px}',
       '.ca-notice{color:var(--dsw-alias-label-secondary,#777);font-size:12px;line-height:18px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));padding-top:12px}',
       '.ca-switch{position:relative;display:inline-flex;flex:none;width:36px;height:20px;border-radius:10px;border:0;padding:0;cursor:pointer;background:rgba(127,127,127,.35);transition:background .15s}',
       '.ca-switch[data-on="true"]{background:var(--dsw-alias-state-success-primary,#0a7)}',
       '.ca-switch:disabled{opacity:.5;cursor:default}',
       '.ca-knob{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s}',
       '.ca-switch[data-on="true"] .ca-knob{transform:translateX(16px)}',
-      '.ca-select,.ca-input{font:inherit;font-size:13px;line-height:18px;padding:5px 8px;border-radius:6px;border:.5px solid var(--dsw-alias-border-l3,rgba(127,127,127,.5));background:transparent;color:inherit;min-width:220px;max-width:340px}',
+      '.ca-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;border:.5px solid var(--dsw-alias-border-l3,rgba(127,127,127,.4));background:transparent;color:inherit;font:inherit;font-size:12px;line-height:16px;padding:5px 10px;border-radius:6px;cursor:pointer;white-space:nowrap}',
+      '.ca-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}',
+      '.ca-btn:disabled{opacity:.45;cursor:default}',
+      '.ca-btnPrimary{border-color:var(--dsw-alias-state-business-primary,#0a7);color:var(--dsw-alias-state-business-primary,#0a7)}',
+      '.ca-btnRow{display:flex;flex-wrap:wrap;align-items:center;gap:8px}',
+      '.ca-modelSummary{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:8px;border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.28));background:rgba(127,127,127,.04)}',
+      '.ca-modelSummaryMain{min-width:0;display:flex;flex-direction:column;gap:2px}',
+      '.ca-modelSummaryName{font-size:13px;line-height:18px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ca-modelSummarySub{font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary,#777);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ca-segGroup{display:inline-flex;flex-wrap:wrap;gap:6px}',
+      '.ca-segBtn{border:.5px solid var(--dsw-alias-border-l3,rgba(127,127,127,.35));background:transparent;color:inherit;font:inherit;font-size:12px;line-height:18px;padding:5px 12px;border-radius:6px;cursor:pointer;white-space:nowrap}',
+      '.ca-segBtn:hover:not(:disabled){background:rgba(127,127,127,.1)}',
+      '.ca-segBtn[data-active="true"]{background:var(--dsw-alias-state-business-primary,#0a7);color:#fff;border-color:transparent;font-weight:600}',
+      '.ca-segBtn:disabled{opacity:.45;cursor:default}',
+      '.ca-stepsRow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:8px;border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.24));background:rgba(127,127,127,.03)}',
+      '.ca-stepsInputWrap{display:inline-flex;align-items:center;gap:6px}',
+      '.ca-stepsInput{width:60px;font:inherit;font-size:12px;line-height:18px;padding:3px 6px;border-radius:5px;border:.5px solid var(--dsw-alias-border-l3,rgba(127,127,127,.4));background:transparent;color:inherit;text-align:center}',
+      '.ca-probeResult{font-size:12px;line-height:18px;padding:6px 10px;border-radius:6px;border:.5px solid transparent}',
+      '.ca-probeOk{color:var(--dsw-alias-state-success-primary,#0a7);background:rgba(10,167,119,.08);border-color:rgba(10,167,119,.25)}',
+      '.ca-probeFail{color:var(--dsw-alias-state-error-primary,#c33);background:rgba(204,51,51,.08);border-color:rgba(204,51,51,.25)}',
+      '.ca-probePending{color:var(--dsw-alias-label-secondary,#777);background:rgba(127,127,127,.07)}',
+      '.ca-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}',
+      '.ca-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:999px;font-size:12px;line-height:16px;background:rgba(127,127,127,.12);border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.24))}',
+      '.ca-chipRemove{border:0;background:transparent;color:inherit;cursor:pointer;font-size:13px;line-height:1;padding:0 2px;opacity:.7}',
+      '.ca-chipRemove:hover{opacity:1}',
+      '.ca-inlinePicker{display:flex;flex-direction:column;border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:8px;overflow:hidden;max-height:290px;background:rgba(127,127,127,.02)}',
       '.ca-error{color:var(--dsw-alias-state-error-primary,#c33);font-size:12px}',
       '.ca-menuRow{display:flex;width:100%;height:34px;align-items:center;gap:6px;border:0;background:transparent;color:inherit;font:inherit;font-size:13px;line-height:20px;padding:0 8px;border-radius:var(--dsw-radius-md,6px);cursor:pointer;text-align:left}',
       '.ca-menuRow:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}',
@@ -122,7 +215,7 @@ window.__ModuleLoader__.load({
       '.ca-menuTopBar .ca-menuRow{flex:1;min-width:0}',
       '.ca-menuTopToggle{flex:none;display:inline-flex;align-items:center;gap:6px;padding-right:6px}',
       '.ca-menuTopStatus{font-size:11px;color:var(--dsw-alias-label-secondary,#777);white-space:nowrap}',
-      '.ca-menuPanel{display:flex;flex-direction:column;min-height:0;width:min(340px,calc(100vw - 40px));max-width:100%;max-height:min(308px,calc(100dvh - 148px));overflow:hidden;margin-top:2px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.2))}',
+      '.ca-menuPanel{display:flex;flex-direction:column;min-height:0;width:min(340px,calc(100vw - 40px));max-width:100%;max-height:min(340px,calc(100dvh - 148px));overflow:hidden;margin-top:2px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.2))}',
       '.ca-menuSticky{flex:0 0 auto;display:flex;flex-direction:column;gap:6px;padding:6px 4px;border-bottom:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.2))}',
       '.ca-menuList{flex:1 1 auto;min-height:40px;overflow-y:auto;padding:4px 0 4px}',
       '.ca-menuSearchWrap{position:relative;display:flex;align-items:center}',
@@ -135,6 +228,7 @@ window.__ModuleLoader__.load({
       '.ca-menuEffortPill{flex:none;white-space:nowrap;border:.5px solid var(--dsw-alias-border-l3,rgba(127,127,127,.32));background:transparent;color:inherit;font:inherit;font-size:11px;line-height:16px;padding:2px 7px;border-radius:5px;cursor:pointer}',
       '.ca-menuEffortPill:hover:not(:disabled){background:rgba(127,127,127,.12)}',
       '.ca-menuEffortPill[data-selected="true"]{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.18));font-weight:600;border-color:var(--dsw-alias-label-primary,#333)}',
+      '.ca-menuEffortPill:disabled{opacity:.45;cursor:default}',
       '.ca-hStrip{display:flex;align-items:center;gap:2px;min-width:0}',
       '.ca-scrollBtn{flex:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:22px;border:0;border-radius:4px;background:transparent;color:var(--dsw-alias-label-secondary,#777);cursor:pointer;font-size:13px;line-height:1;padding:0}',
       '.ca-scrollBtn:hover{background:rgba(127,127,127,.14);color:inherit}',
@@ -163,13 +257,114 @@ window.__ModuleLoader__.load({
       document.head.appendChild(tag)
     }
 
+    function normalizeKey(provider, model) {
+      var p = typeof provider === 'string' ? provider.trim().toLowerCase() : ''
+      var m = typeof model === 'string' ? model.trim() : ''
+      return p !== '' && m !== '' ? p + '/' + m : ''
+    }
+
+    function normalizeStringList(raw) {
+      if (!Array.isArray(raw)) return []
+      var out = []
+      var seen = {}
+      for (var i = 0; i < raw.length; i += 1) {
+        if (typeof raw[i] !== 'string') continue
+        var trimmed = raw[i].trim()
+        var slash = trimmed.indexOf('/')
+        if (slash <= 0 || slash === trimmed.length - 1) continue
+        var key = normalizeKey(trimmed.slice(0, slash), trimmed.slice(slash + 1))
+        if (key === '' || seen[key]) continue
+        seen[key] = true
+        out.push(key)
+      }
+      return out
+    }
+
+    function attachHScroll(el) {
+      if (el === null || el === undefined || typeof el.addEventListener !== 'function') return
+      if (el.__caHScrollAttached) return
+      el.__caHScrollAttached = true
+
+      el.addEventListener('wheel', function (event) {
+        if (el.scrollWidth <= el.clientWidth) return
+        var delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+        if (delta === 0) return
+        el.scrollLeft += delta
+        event.preventDefault()
+        event.stopPropagation()
+      }, { passive: false })
+
+      var moved = false
+      el.addEventListener('mousedown', function (event) {
+        if (event.button !== 0 || el.scrollWidth <= el.clientWidth) return
+        var startX = event.clientX
+        var startLeft = el.scrollLeft
+        moved = false
+        var onMove = function (moveEvent) {
+          var dx = moveEvent.clientX - startX
+          if (Math.abs(dx) > 4) moved = true
+          if (moved) el.scrollLeft = startLeft - dx
+        }
+        var onUp = function () {
+          if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('mousemove', onMove)
+            window.removeEventListener('mouseup', onUp)
+          }
+          setTimeout(function () { moved = false }, 0)
+        }
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('mousemove', onMove)
+          window.addEventListener('mouseup', onUp)
+        }
+      })
+
+      el.addEventListener('click', function (event) {
+        if (!moved) return
+        moved = false
+        event.preventDefault()
+        event.stopPropagation()
+      }, true)
+    }
+
+    function stepScroll(event, delta) {
+      var btn = event.currentTarget
+      var strip = btn && btn.parentElement ? btn.parentElement.querySelector('.ca-menuEffortBar, .ca-menuTabs') : null
+      if (strip) strip.scrollLeft += delta
+    }
+
+    function postProbe(payload) {
+      var fetchFn = typeof fetch === 'function'
+        ? fetch
+        : (typeof window !== 'undefined' && typeof window.fetch === 'function' ? window.fetch.bind(window) : null)
+      if (!fetchFn) {
+        return Promise.resolve({ ok: false, status: 'no_endpoint', reason: 'no_fetch' })
+      }
+      var origin = (typeof window !== 'undefined' && window.location && typeof window.location.origin === 'string' && window.location.origin !== 'null' && window.location.origin.indexOf('http') === 0)
+        ? window.location.origin
+        : ''
+      var init = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+      return fetchFn(origin + PROBE_PATH, init).then(function (res) {
+        if (!res) return { ok: false, status: 'no_endpoint', reason: 'no_response' }
+        if (res.status === 404) return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+        return res.json().then(function (data) {
+          if (data && typeof data === 'object') return data
+          return { ok: res.ok, status: res.ok ? 'ok' : 'unavailable', reason: 'invalid_response' }
+        }, function () {
+          return { ok: res.ok, status: res.ok ? 'ok' : 'unavailable', reason: 'invalid_json' }
+        })
+      }, function () {
+        return { ok: false, status: 'no_endpoint', reason: 'network_error' }
+      })
+    }
+
     function register(ctx) {
       if (typeof ctx.inject !== 'function') return
       ensureCss()
 
-      // 三个可选服务各走一条 ctx.inject：缺哪个就少哪个能力，不整体失活。
-      // 注意 cordis 的 scope.effect(fn) 会立即执行 fn 并把其返回值作为清理函数，
-      // 必须返回清理闭包，否则会当场把刚拿到的句柄清成 null。
       var handles = { locale: null, form: null, remote: null }
       var localeListeners = new Set()
       var formListeners = new Set()
@@ -255,10 +450,6 @@ window.__ModuleLoader__.load({
         var useState = react.useState
         var useEffect = react.useEffect
 
-        /**
-         * 读一次模型目录。
-         * @returns {Promise<{groups: object[], error: string|undefined}>} 目录。
-         */
         function loadCatalog() {
           var remote = handles.remote
           if (remote === null || remote === undefined || remote.session === null || remote.session === undefined || typeof remote.session.modelCatalog !== 'function') {
@@ -294,6 +485,15 @@ window.__ModuleLoader__.load({
             }
           }
           return models
+        }
+
+        function findModelLabel(models, provider, modelId) {
+          for (var i = 0; i < models.length; i += 1) {
+            if (models[i].provider.toLowerCase() === String(provider).toLowerCase() && models[i].id === modelId) {
+              return { providerName: models[i].providerName, name: models[i].name }
+            }
+          }
+          return { providerName: provider, name: modelId }
         }
 
         function effortsFor(models, provider, model, currentEffort, defaultLabel) {
@@ -367,16 +567,236 @@ window.__ModuleLoader__.load({
             : {}
         }
 
-        /**
-         * 写一个字段；返回是否被接受。
-         * @param {object} form 配置表单。
-         * @param {string} field 字段名。
-         * @param {unknown} value 新值。
-         * @returns {Promise<boolean>} 是否接受。
-         */
-        function write(form, field, value) {
+        function mutateOps(form, ops) {
           if (form === undefined || form === null || typeof form.mutate !== 'function') return Promise.resolve(false)
-          return form.mutate([{ op: 'set', path: [field], value: value }]).catch(function () { return false })
+          return form.mutate(ops).catch(function () { return false })
+        }
+
+        function write(form, field, value) {
+          return mutateOps(form, [{ op: 'set', path: [field], value: value }])
+        }
+
+        /**
+         * 共用模型浏览器（支持厂商横向 Tab、实时搜索、单选或多选）。
+         */
+        function renderCatalogBrowser(opts) {
+          var t = opts.t
+          var models = opts.models
+          var catalog = opts.catalog
+          var remoteReady = opts.remoteReady
+          var query = opts.query
+          var setQuery = opts.setQuery
+          var selectedTab = opts.selectedTab
+          var setSelectedTab = opts.setSelectedTab
+          var defaultProvider = opts.defaultProvider || ''
+          var searchPlaceholder = opts.searchPlaceholder || t.searchPlaceholder
+          var alwaysShowSearch = opts.alwaysShowSearch === true
+          var extraSticky = opts.extraSticky || []
+          var isSelected = opts.isSelected
+          var onSelect = opts.onSelect
+          var onEscapeClose = opts.onEscapeClose
+
+          var sticky = []
+          if (alwaysShowSearch || models.length > 4) {
+            sticky.push(h('div', { key: '__search_wrap__', className: 'ca-menuSearchWrap' },
+              h('input', {
+                key: '__search__',
+                type: 'text',
+                className: 'ca-menuSearch',
+                placeholder: searchPlaceholder,
+                'aria-label': searchPlaceholder,
+                value: query,
+                onChange: function (event) { setQuery(event.target.value) },
+                onKeyDown: function (event) {
+                  if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Tab') {
+                    event.stopPropagation()
+                  } else if (event.key === 'Escape') {
+                    event.stopPropagation()
+                    if (query !== '') setQuery('')
+                    else if (typeof onEscapeClose === 'function') onEscapeClose()
+                  }
+                },
+              }),
+              query !== ''
+                ? h('button', {
+                  key: '__clear__',
+                  type: 'button',
+                  className: 'ca-menuSearchClear',
+                  'aria-label': t.searchClear,
+                  onClick: function () { setQuery('') },
+                }, '×')
+                : null))
+          }
+
+          for (var es = 0; es < extraSticky.length; es += 1) sticky.push(extraSticky[es])
+
+          var grouped = {}
+          var groupOrder = []
+          for (var i = 0; i < models.length; i += 1) {
+            var rawItem = models[i]
+            if (!Object.prototype.hasOwnProperty.call(grouped, rawItem.provider)) {
+              grouped[rawItem.provider] = { name: rawItem.providerName, items: [] }
+              groupOrder.push(rawItem.provider)
+            }
+            grouped[rawItem.provider].items.push(rawItem)
+          }
+
+          var activeTab = selectedTab
+          if (activeTab === null || (activeTab !== '__all__' && !Object.prototype.hasOwnProperty.call(grouped, activeTab))) {
+            activeTab = defaultProvider !== '' && Object.prototype.hasOwnProperty.call(grouped, defaultProvider)
+              ? defaultProvider
+              : (groupOrder.length > 0 ? groupOrder[0] : '__all__')
+          }
+
+          if (groupOrder.length > 1) {
+            sticky.push(h('div', { key: '__tabs_wrap__', className: 'ca-hStrip' },
+              h('button', {
+                key: '__tabs_prev__',
+                type: 'button',
+                className: 'ca-scrollBtn',
+                'aria-label': 'Scroll left',
+                onClick: function (event) { stepScroll(event, -120) },
+              }, '‹'),
+              h('div', {
+                key: '__tabs__',
+                className: 'ca-menuTabs',
+                role: 'tablist',
+                'aria-label': t.menuPick,
+                ref: attachHScroll,
+              },
+              groupOrder.map(function (gid) {
+                var active = query.trim() === '' && activeTab === gid
+                return h('button', {
+                  key: gid,
+                  type: 'button',
+                  role: 'tab',
+                  'aria-selected': active,
+                  className: 'ca-menuTab',
+                  'data-active': active ? 'true' : 'false',
+                  ref: active ? function (el) {
+                    if (el && el.dataset && !el.dataset.caScrolled && typeof el.scrollIntoView === 'function') {
+                      el.dataset.caScrolled = '1'
+                      el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+                    }
+                  } : undefined,
+                  onClick: function (targetId) {
+                    return function () {
+                      setQuery('')
+                      setSelectedTab(targetId)
+                    }
+                  }(gid),
+                }, grouped[gid].name)
+              }).concat([
+                h('button', {
+                  key: '__all__',
+                  type: 'button',
+                  role: 'tab',
+                  'aria-selected': query.trim() === '' && activeTab === '__all__',
+                  className: 'ca-menuTab',
+                  'data-active': query.trim() === '' && activeTab === '__all__' ? 'true' : 'false',
+                  onClick: function () {
+                    setQuery('')
+                    setSelectedTab('__all__')
+                  },
+                }, t.allProviders),
+              ])),
+              h('button', {
+                key: '__tabs_next__',
+                type: 'button',
+                className: 'ca-scrollBtn',
+                'aria-label': 'Scroll right',
+                onClick: function (event) { stepScroll(event, 120) },
+              }, '›')))
+          }
+
+          var listItems = []
+          if (catalog.status === 'loading' || (!remoteReady && catalog.status === 'idle')) {
+            listItems.push(h('div', { key: '__loading__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.loading))
+          } else if (catalog.status === 'error') {
+            listItems.push(h('div', { key: '__failed__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.menuFailed))
+          } else if (catalog.status === 'ready' && models.length === 0) {
+            listItems.push(h('div', { key: '__empty__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.menuEmpty))
+          } else {
+            var needle = query.trim().toLowerCase()
+            var visibleGroups = needle !== '' || activeTab === '__all__'
+              ? groupOrder
+              : (Object.prototype.hasOwnProperty.call(grouped, activeTab) ? [activeTab] : groupOrder)
+            var showGroupHeader = visibleGroups.length > 1
+            var renderedCount = 0
+            for (var g = 0; g < visibleGroups.length; g += 1) {
+              var gid = visibleGroups[g]
+              var bucket = grouped[gid]
+              var filtered = []
+              for (var idx = 0; idx < bucket.items.length; idx += 1) {
+                var candidate = bucket.items[idx]
+                if (needle !== '') {
+                  var haystack = (candidate.name + ' ' + candidate.id + ' ' + candidate.providerName + ' ' + candidate.provider).toLowerCase()
+                  if (haystack.indexOf(needle) === -1) continue
+                }
+                filtered.push(candidate)
+              }
+              if (filtered.length === 0) continue
+              if (showGroupHeader) {
+                listItems.push(h('div', { key: '__grp_' + gid, className: 'ca-menuGroupLabel' }, bucket.name))
+              }
+              for (var fi = 0; fi < filtered.length; fi += 1) {
+                var entry = filtered[fi]
+                var selected = isSelected(entry)
+                renderedCount += 1
+                listItems.push(h('button', {
+                  key: entry.provider + '/' + entry.id,
+                  type: 'button',
+                  className: 'ca-menuItem',
+                  'data-selected': selected ? 'true' : 'false',
+                  onClick: function (target) { return function () { onSelect(target) } }(entry),
+                },
+                h('span', { className: 'ca-menuItemName' }, entry.name),
+                selected ? h('span', { className: 'ca-menuCheck', 'aria-hidden': 'true' }, '✓') : null))
+              }
+            }
+            if (renderedCount === 0 && models.length > 0) {
+              listItems.push(h('div', { key: '__search_empty__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.searchEmpty))
+            }
+          }
+
+          return { sticky: sticky, listItems: listItems }
+        }
+
+        function renderEffortStrip(t, effortChoices, effort, disabled, onPick) {
+          return h('div', { key: '__effort_wrap__', className: 'ca-hStrip' },
+            h('span', { key: '__label__', className: 'ca-menuEffortLabel' }, t.effort + ':'),
+            h('button', {
+              key: '__effort_prev__',
+              type: 'button',
+              className: 'ca-scrollBtn',
+              'aria-label': 'Scroll left',
+              onClick: function (event) { stepScroll(event, -100) },
+            }, '‹'),
+            h('div', {
+              key: '__effort__',
+              className: 'ca-menuEffortBar',
+              role: 'group',
+              'aria-label': t.effort,
+              ref: attachHScroll,
+            },
+            effortChoices.map(function (level) {
+              var active = effort === level.id
+              return h('button', {
+                key: level.id || '__default__',
+                type: 'button',
+                className: 'ca-menuEffortPill',
+                'data-selected': active ? 'true' : 'false',
+                disabled: disabled,
+                onClick: function () { onPick(level.id) },
+              }, level.name)
+            })),
+            h('button', {
+              key: '__effort_next__',
+              type: 'button',
+              className: 'ca-scrollBtn',
+              'aria-label': 'Scroll right',
+              onClick: function (event) { stepScroll(event, 100) },
+            }, '›'))
         }
 
         // ---- 设置页：顾问小节 -------------------------------------------------
@@ -391,6 +811,13 @@ window.__ModuleLoader__.load({
           var provider = typeof value.provider === 'string' ? value.provider : ''
           var model = typeof value.model === 'string' ? value.model : ''
           var effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort : ''
+          var strategy = value.strategy === 'breakthrough' || value.strategy === 'proactive' ? value.strategy : 'minimax'
+          var reviewEverySteps = typeof value.reviewEverySteps === 'number' && Number.isFinite(value.reviewEverySteps) && value.reviewEverySteps >= 1
+            ? Math.min(100, Math.round(value.reviewEverySteps))
+            : 10
+          var scopeMode = value.scope === 'selected' ? 'selected' : 'all'
+          var mainModels = normalizeStringList(value.mainModels)
+
           var catalogState = useState({ status: 'loading', groups: [], error: undefined })
           var catalog = catalogState[0]
           var setCatalog = catalogState[1]
@@ -400,6 +827,33 @@ window.__ModuleLoader__.load({
           var failState = useState(false)
           var failed = failState[0]
           var setFailed = failState[1]
+
+          // 顾问模型选择器展开/搜索/Tab 状态
+          var pickerOpenState = useState(false)
+          var pickerOpen = pickerOpenState[0]
+          var setPickerOpen = pickerOpenState[1]
+          var queryState = useState('')
+          var query = queryState[0]
+          var setQuery = queryState[1]
+          var tabState = useState(null)
+          var selectedTab = tabState[0]
+          var setSelectedTab = tabState[1]
+
+          // 主模型多选器展开/搜索/Tab 状态
+          var mainPickerOpenState = useState(false)
+          var mainPickerOpen = mainPickerOpenState[0]
+          var setMainPickerOpen = mainPickerOpenState[1]
+          var mainQueryState = useState('')
+          var mainQuery = mainQueryState[0]
+          var setMainQuery = mainQueryState[1]
+          var mainTabState = useState(null)
+          var mainSelectedTab = mainTabState[0]
+          var setMainSelectedTab = mainTabState[1]
+
+          // 测活状态
+          var probeState = useState({ status: 'idle', message: '' })
+          var probe = probeState[0]
+          var setProbe = probeState[1]
 
           useEffect(function () {
             if (!remoteReady) return
@@ -421,107 +875,189 @@ window.__ModuleLoader__.load({
           }, [remoteReady])
 
           var models = flattenCatalog(catalog.groups)
-
-          var currentKey = provider + '\u0000' + model
-          var currentLabel = provider !== '' && model !== '' ? provider + ' · ' + model : ''
-          var seen = false
-          var modelOptions = []
-          for (var i = 0; i < models.length; i += 1) {
-            var item = models[i]
-            var key = item.provider + '\u0000' + item.id
-            var label = item.providerName + ' · ' + item.name
-            if (key === currentKey) {
-              seen = true
-              currentLabel = label
-            }
-            modelOptions.push(h('option', { key: key, value: key }, label))
-          }
-          if (provider !== '' && model !== '' && !seen) {
-            modelOptions.push(h('option', { key: currentKey, value: currentKey }, currentLabel))
-          }
-          var options = !enabled
-            ? [h('option', { key: '__off__', value: '__off__' }, currentLabel !== '' ? t.menuOff + '（' + currentLabel + '）' : t.menuOff)]
-              .concat(modelOptions)
-            : [h('option', { key: '', value: '' }, t.menuNone)].concat(modelOptions)
-          if (provider !== '' && model !== '') {
-            options.push(h('option', { key: '__clear__', value: '__clear__' }, t.clearModel))
-          }
-
+          var hasModel = provider !== '' && model !== ''
+          var labelInfo = hasModel ? findModelLabel(models, provider, model) : { providerName: '', name: '' }
+          var currentDisplay = hasModel ? (labelInfo.providerName + ' · ' + labelInfo.name) : t.menuNone
           var effortChoices = effortsFor(models, provider, model, effort, t.effortDefault)
-
-          var onToggle = function () {
-            setFailed(false)
-            setBusy(true)
-            write(form, 'enabled', !enabled).then(function (ok) {
-              setBusy(false)
-              if (!ok) setFailed(true)
-            })
-          }
-
-          var onPickModel = function (event) {
-            var raw = event.target.value
-            if (raw === '__off__') return
-            setFailed(false)
-            setBusy(true)
-            var ops
-            if (raw === '' || raw === '__clear__') {
-              ops = [
-                { op: 'set', path: ['provider'], value: '' },
-                { op: 'set', path: ['model'], value: '' },
-                { op: 'set', path: ['reasoningEffort'], value: '' },
-                { op: 'set', path: ['enabled'], value: false },
-              ]
-            } else {
-              var parts = raw.split('\u0000')
-              var nextProvider = parts[0] || ''
-              var nextModel = parts[1] || ''
-              ops = [
-                { op: 'set', path: ['provider'], value: nextProvider },
-                { op: 'set', path: ['model'], value: nextModel },
-              ]
-              if (nextModel !== '' && !enabled) ops.push({ op: 'set', path: ['enabled'], value: true })
-            }
-            var run = form !== undefined && form !== null && typeof form.mutate === 'function'
-              ? form.mutate(ops).catch(function () { return false })
-              : Promise.resolve(false)
-            run.then(function (ok) {
-              setBusy(false)
-              if (!ok) setFailed(true)
-            })
-          }
-
-          var onEffort = function (event) {
-            var nextEffort = event.target.value
-            if (nextEffort === '__off__') return
-            setFailed(false)
-            setBusy(true)
-            write(form, 'reasoningEffort', nextEffort).then(function (ok) {
-              setBusy(false)
-              if (!ok) setFailed(true)
-            })
-          }
 
           var unavailable = snapshot !== undefined && snapshot !== null && snapshot.status === 'unavailable'
           var disabled = !writable || unavailable || busy || snapshot === undefined || snapshot === null || snapshot.status === 'loading'
-          var modelHint = catalog.status === 'loading'
-            ? t.loading
-            : catalog.status === 'error'
-              ? t.menuFailed
-              : catalog.status === 'ready' && models.length === 0
-                ? t.menuEmpty
-                : (!enabled && currentLabel !== '' ? t.menuOff + ' · ' + t.enabledHint : t.modelHint)
 
-          var modelSelectValue = !enabled
-            ? '__off__'
-            : (seen || (provider !== '' && model !== '') ? currentKey : '')
-
-          var effortOptions = !enabled
-            ? [h('option', { key: '__off__', value: '__off__' }, t.menuOff)]
-            : effortChoices.map(function (level) {
-              return h('option', { key: level.id, value: level.id }, level.name)
+          var runOps = function (ops) {
+            setFailed(false)
+            setBusy(true)
+            return mutateOps(form, ops).then(function (ok) {
+              setBusy(false)
+              if (!ok) setFailed(true)
+              return ok
             })
+          }
+
+          var onToggle = function () {
+            // 关闭时保留上次选择的模型；首次未选模型时点开，顺手展开模型选择器。
+            if (!enabled && !hasModel) {
+              setPickerOpen(true)
+              return
+            }
+            runOps([{ op: 'set', path: ['enabled'], value: !enabled }])
+          }
+
+          var onSelectAdvisorModel = function (entry) {
+            var ops = [
+              { op: 'set', path: ['provider'], value: entry.provider },
+              { op: 'set', path: ['model'], value: entry.id },
+            ]
+            if (!enabled) ops.push({ op: 'set', path: ['enabled'], value: true })
+            if (effort !== '' && entry.reasoning !== null && typeof entry.reasoning === 'object' && Array.isArray(entry.reasoning.efforts)) {
+              var supported = entry.reasoning.efforts.some(function (lvl) { return lvl && lvl.id === effort })
+              if (!supported) ops.push({ op: 'set', path: ['reasoningEffort'], value: '' })
+            }
+            setProbe({ status: 'idle', message: '' })
+            setPickerOpen(false)
+            setQuery('')
+            runOps(ops)
+          }
+
+          var onClearModel = function () {
+            setProbe({ status: 'idle', message: '' })
+            runOps([
+              { op: 'set', path: ['provider'], value: '' },
+              { op: 'set', path: ['model'], value: '' },
+              { op: 'set', path: ['reasoningEffort'], value: '' },
+              { op: 'set', path: ['enabled'], value: false },
+            ])
+          }
+
+          var onPickEffort = function (nextEffort) {
+            setProbe({ status: 'idle', message: '' })
+            runOps([{ op: 'set', path: ['reasoningEffort'], value: nextEffort }])
+          }
+
+          var onTestAdvisor = function () {
+            if (!hasModel || probe.status === 'pending') return
+            setProbe({ status: 'pending', message: t.testingBtn })
+            postProbe({
+              provider: provider,
+              model: model,
+              reasoningEffort: effort,
+            }).then(function (result) {
+              if (result && result.ok === true) {
+                var sec = typeof result.durationMs === 'number'
+                  ? (result.durationMs >= 1000 ? (result.durationMs / 1000).toFixed(1) + 's' : result.durationMs + 'ms')
+                  : ''
+                var parts = [t.testOk]
+                if (sec !== '') parts.push(sec)
+                if (result.replyPreview) parts.push('"' + result.replyPreview + '"')
+                setProbe({ status: 'ok', message: parts.join(' · ') })
+                return
+              }
+              if (result && result.status === 'no_endpoint') {
+                setProbe({ status: 'fail', message: t.testNoEndpoint })
+                return
+              }
+              var detail = [result && result.reason, result && result.code, result && result.httpStatus].filter(Boolean).join(' / ')
+              var errSec = result && typeof result.durationMs === 'number' && result.durationMs > 0
+                ? ' · ' + result.durationMs + 'ms'
+                : ''
+              setProbe({ status: 'fail', message: t.testFail + errSec + (detail ? ' · ' + detail : '') })
+            })
+          }
+
+          var onPickStrategy = function (nextStrategy) {
+            if (nextStrategy === strategy) return
+            runOps([{ op: 'set', path: ['strategy'], value: nextStrategy }])
+          }
+
+          var onPickSteps = function (rawSteps) {
+            var n = Math.round(Number(rawSteps))
+            if (!Number.isFinite(n) || n < 1) return
+            var clamped = Math.max(1, Math.min(100, n))
+            if (clamped === reviewEverySteps) return
+            runOps([{ op: 'set', path: ['reviewEverySteps'], value: clamped }])
+          }
+
+          var onPickScope = function (nextScope) {
+            if (nextScope === scopeMode) return
+            if (nextScope === 'selected' && mainModels.length === 0) setMainPickerOpen(true)
+            runOps([{ op: 'set', path: ['scope'], value: nextScope }])
+          }
+
+          var onToggleMainModel = function (entry) {
+            var key = normalizeKey(entry.provider, entry.id)
+            if (key === '') return
+            var exists = mainModels.indexOf(key) !== -1
+            var nextList = exists
+              ? mainModels.filter(function (item) { return item !== key })
+              : mainModels.concat([key])
+            runOps([{ op: 'set', path: ['mainModels'], value: nextList }])
+          }
+
+          var onRemoveMainModel = function (key) {
+            var nextList = mainModels.filter(function (item) { return item !== key })
+            runOps([{ op: 'set', path: ['mainModels'], value: nextList }])
+          }
+
+          var advisorPickerNode = null
+          if (pickerOpen) {
+            var built = renderCatalogBrowser({
+              t: t,
+              models: models,
+              catalog: catalog,
+              remoteReady: remoteReady,
+              query: query,
+              setQuery: setQuery,
+              selectedTab: selectedTab,
+              setSelectedTab: setSelectedTab,
+              defaultProvider: provider,
+              searchPlaceholder: t.searchPlaceholder,
+              alwaysShowSearch: true,
+              isSelected: function (entry) { return entry.provider === provider && entry.id === model },
+              onSelect: onSelectAdvisorModel,
+              onEscapeClose: function () { setPickerOpen(false) },
+            })
+            advisorPickerNode = h('div', { className: 'ca-inlinePicker', 'data-picker': 'advisor' },
+              built.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, built.sticky) : null,
+              h('div', { className: 'ca-menuList' }, built.listItems))
+          }
+
+          var mainPickerNode = null
+          if (scopeMode === 'selected' && mainPickerOpen) {
+            var mainBuilt = renderCatalogBrowser({
+              t: t,
+              models: models,
+              catalog: catalog,
+              remoteReady: remoteReady,
+              query: mainQuery,
+              setQuery: setMainQuery,
+              selectedTab: mainSelectedTab,
+              setSelectedTab: setMainSelectedTab,
+              defaultProvider: '',
+              searchPlaceholder: t.mainModelsSearch,
+              alwaysShowSearch: true,
+              isSelected: function (entry) { return mainModels.indexOf(normalizeKey(entry.provider, entry.id)) !== -1 },
+              onSelect: onToggleMainModel,
+              onEscapeClose: function () { setMainPickerOpen(false) },
+            })
+            mainPickerNode = h('div', { className: 'ca-inlinePicker', 'data-picker': 'main-models' },
+              mainBuilt.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, mainBuilt.sticky) : null,
+              h('div', { className: 'ca-menuList' }, mainBuilt.listItems))
+          }
+
+          var summaryTitle = !enabled && hasModel
+            ? t.lastRemembered + currentDisplay + t.lastRememberedEnd
+            : currentDisplay
+          var summarySub = hasModel ? (provider + '/' + model) : t.modelHint
+
+          var probeNode = null
+          if (probe.status !== 'idle') {
+            var probeClass = probe.status === 'ok'
+              ? 'ca-probeResult ca-probeOk'
+              : (probe.status === 'fail' ? 'ca-probeResult ca-probeFail' : 'ca-probeResult ca-probePending')
+            probeNode = h('div', { className: probeClass, role: 'status', 'data-probe-status': probe.status }, probe.message)
+          }
 
           return h('div', { className: 'ca-card' },
+            // 1. 总开关
             h('div', { className: 'ca-row' },
               h('div', null,
                 h('div', { className: 'ca-title' }, t.enabled),
@@ -529,32 +1065,172 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button',
                 className: 'ca-switch',
+                role: 'switch',
+                'aria-checked': enabled,
                 'data-on': enabled ? 'true' : 'false',
-                'aria-pressed': enabled,
                 'aria-label': t.enabled,
                 disabled: disabled,
                 onClick: onToggle,
               }, h('span', { className: 'ca-knob' }))),
-            h('div', { className: 'ca-row' },
+
+            // 2. 顾问模型 + 测活 + 推理强度
+            h('div', { className: 'ca-section' },
               h('div', null,
                 h('div', { className: 'ca-title' }, t.model),
-                h('div', { className: 'ca-hint' }, modelHint)),
-              h('select', {
-                className: 'ca-select',
-                value: modelSelectValue,
-                disabled: disabled,
-                onChange: onPickModel,
-              }, options)),
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title' }, t.effort),
-                h('div', { className: 'ca-hint' }, t.effortHint)),
-              h('select', {
-                className: 'ca-select',
-                value: !enabled ? '__off__' : effort,
-                disabled: disabled || !enabled,
-                onChange: onEffort,
-              }, effortOptions)),
+                h('div', { className: 'ca-hint' }, t.modelHint)),
+              h('div', { className: 'ca-modelSummary' },
+                h('div', { className: 'ca-modelSummaryMain' },
+                  h('div', { className: 'ca-modelSummaryName' }, summaryTitle),
+                  h('div', { className: 'ca-modelSummarySub' }, summarySub)),
+                h('div', { className: 'ca-btnRow' },
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-btn ca-btnPrimary',
+                    'data-action': 'pick-advisor',
+                    disabled: disabled,
+                    onClick: function () { setPickerOpen(!pickerOpen) },
+                  }, pickerOpen ? t.collapsePicker : (hasModel ? t.changeModel : t.pickModel)),
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-btn',
+                    'data-action': 'test-advisor',
+                    disabled: !hasModel || probe.status === 'pending',
+                    onClick: onTestAdvisor,
+                  }, probe.status === 'pending' ? t.testingBtn : t.testBtn),
+                  hasModel
+                    ? h('button', {
+                      type: 'button',
+                      className: 'ca-btn',
+                      'data-action': 'clear-advisor',
+                      disabled: disabled,
+                      onClick: onClearModel,
+                    }, t.clearModel)
+                    : null)),
+              probeNode,
+              hasModel && effortChoices.length > 1
+                ? renderEffortStrip(t, effortChoices, effort, disabled || !enabled, onPickEffort)
+                : null,
+              advisorPickerNode),
+
+            // 3. 协作模式三档切换（节点把关 / 疑难会诊 / 定时巡检）
+            h('div', { className: 'ca-section' },
+              h('div', { className: 'ca-row' },
+                h('div', null,
+                  h('div', { className: 'ca-title' }, t.strategy),
+                  h('div', { className: 'ca-hint' },
+                    strategy === 'proactive'
+                      ? t.strategyProactiveHint
+                      : (strategy === 'breakthrough' ? t.strategyBreakthroughHint : t.strategyMinimaxHint))),
+                h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.strategy },
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-segBtn',
+                    'data-strategy': 'minimax',
+                    'data-active': strategy === 'minimax' ? 'true' : 'false',
+                    disabled: disabled,
+                    onClick: function () { onPickStrategy('minimax') },
+                  }, t.strategyMinimax),
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-segBtn',
+                    'data-strategy': 'breakthrough',
+                    'data-active': strategy === 'breakthrough' ? 'true' : 'false',
+                    disabled: disabled,
+                    onClick: function () { onPickStrategy('breakthrough') },
+                  }, t.strategyBreakthrough),
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-segBtn',
+                    'data-strategy': 'proactive',
+                    'data-active': strategy === 'proactive' ? 'true' : 'false',
+                    disabled: disabled,
+                    onClick: function () { onPickStrategy('proactive') },
+                  }, t.strategyProactive))),
+              strategy === 'proactive'
+                ? h('div', { className: 'ca-stepsRow', 'data-proactive-steps': 'true' },
+                  h('div', null,
+                    h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.reviewEverySteps),
+                    h('div', { className: 'ca-hint', style: { marginTop: '2px' } }, t.reviewEveryStepsHint)),
+                  h('div', { className: 'ca-btnRow' },
+                    [5, 10, 15, 20].map(function (preset) {
+                      return h('button', {
+                        key: String(preset),
+                        type: 'button',
+                        className: 'ca-menuEffortPill',
+                        'data-step-preset': String(preset),
+                        'data-selected': reviewEverySteps === preset ? 'true' : 'false',
+                        disabled: disabled,
+                        onClick: function () { onPickSteps(preset) },
+                      }, preset + ' ' + t.stepsUnit)
+                    }),
+                    h('span', { className: 'ca-stepsInputWrap' },
+                      h('input', {
+                        type: 'number',
+                        min: 1,
+                        max: 100,
+                        className: 'ca-stepsInput',
+                        'aria-label': t.reviewEverySteps,
+                        value: reviewEverySteps,
+                        disabled: disabled,
+                        onChange: function (event) { onPickSteps(event.target.value) },
+                      }),
+                      h('span', { className: 'ca-hint', style: { marginTop: 0 } }, t.stepsUnit))))
+                : null),
+
+            // 4. 生效范围 + 指定主模型多选
+            h('div', { className: 'ca-section' },
+              h('div', { className: 'ca-row' },
+                h('div', null,
+                  h('div', { className: 'ca-title' }, t.scope),
+                  h('div', { className: 'ca-hint' }, scopeMode === 'selected' ? t.scopeSelectedHint : t.scopeAllHint)),
+                h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.scope },
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-segBtn',
+                    'data-scope': 'all',
+                    'data-active': scopeMode === 'all' ? 'true' : 'false',
+                    disabled: disabled,
+                    onClick: function () { onPickScope('all') },
+                  }, t.scopeAll),
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-segBtn',
+                    'data-scope': 'selected',
+                    'data-active': scopeMode === 'selected' ? 'true' : 'false',
+                    disabled: disabled,
+                    onClick: function () { onPickScope('selected') },
+                  }, t.scopeSelected))),
+              scopeMode === 'selected'
+                ? h('div', { className: 'ca-btnRow' },
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-btn',
+                    'data-action': 'manage-main-models',
+                    disabled: disabled,
+                    onClick: function () { setMainPickerOpen(!mainPickerOpen) },
+                  }, mainPickerOpen ? t.mainModelsClose : t.mainModelsManage))
+                : null,
+              scopeMode === 'selected'
+                ? (mainModels.length > 0
+                  ? h('div', { className: 'ca-chips' }, mainModels.map(function (key) {
+                    var slash = key.indexOf('/')
+                    var mp = key.slice(0, slash)
+                    var mm = key.slice(slash + 1)
+                    var info = findModelLabel(models, mp, mm)
+                    return h('span', { key: key, className: 'ca-chip', 'data-main-model': key },
+                      h('span', null, info.providerName + ' · ' + info.name),
+                      h('button', {
+                        type: 'button',
+                        className: 'ca-chipRemove',
+                        'aria-label': t.mainModelsRemove + ' ' + info.name,
+                        disabled: disabled,
+                        onClick: function () { onRemoveMainModel(key) },
+                      }, '×'))
+                  }))
+                  : h('div', { className: 'ca-hint' }, t.mainModelsEmpty))
+                : null,
+              mainPickerNode),
+
             failed ? h('div', { className: 'ca-error' }, t.failed) : null,
             h('div', { className: 'ca-notice' }, t.notice))
         }
@@ -576,6 +1252,11 @@ window.__ModuleLoader__.load({
           var provider = typeof value.provider === 'string' ? value.provider : ''
           var model = typeof value.model === 'string' ? value.model : ''
           var effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort : ''
+          var strategy = value.strategy === 'breakthrough' || value.strategy === 'proactive' ? value.strategy : 'minimax'
+          var reviewEverySteps = typeof value.reviewEverySteps === 'number' && Number.isFinite(value.reviewEverySteps) && value.reviewEverySteps >= 1
+            ? Math.min(100, Math.round(value.reviewEverySteps))
+            : 10
+
           var openState = useState(false)
           var open = openState[0]
           var setOpen = openState[1]
@@ -613,13 +1294,7 @@ window.__ModuleLoader__.load({
           }, [open, remoteReady])
 
           var models = flattenCatalog(catalog.groups)
-          var displayName = model
-          for (var m = 0; m < models.length; m += 1) {
-            if (models[m].provider === provider && models[m].id === model) {
-              displayName = models[m].name
-              break
-            }
-          }
+          var displayName = findModelLabel(models, provider, model).name
           var effortChoices = effortsFor(models, provider, model, effort, t.effortDefault)
           var effortLabel = ''
           if (effort !== '') {
@@ -632,9 +1307,12 @@ window.__ModuleLoader__.load({
             }
           }
 
+          var strategyTag = strategy === 'proactive'
+            ? (' · ' + t.strategyProactiveShort + '/' + reviewEverySteps + t.stepsUnit)
+            : (strategy === 'breakthrough' ? (' · ' + t.strategyBreakthroughShort) : '')
           var caption = !enabled
             ? t.menuOff
-            : (model === '' ? t.menuNone : (effortLabel !== '' ? displayName + ' · ' + effortLabel : displayName))
+            : (model === '' ? t.menuNone : (effortLabel !== '' ? displayName + ' · ' + effortLabel : displayName) + strategyTag)
 
           var toggle = function () {
             if (locked) return
@@ -642,20 +1320,12 @@ window.__ModuleLoader__.load({
               setOpen(true)
               return
             }
-            var next = !enabled
-            var run = write(form, 'enabled', next)
+            var run = write(form, 'enabled', !enabled)
             run.then(function (ok) { if (!ok) reportFailure(t.failed) })
           }
 
           var choose = function (item) {
             if (locked) return
-            if (item === null) {
-              var offRun = write(form, 'enabled', false)
-              offRun.then(function (ok) { if (!ok) reportFailure(t.failed) })
-              setOpen(false)
-              dismiss()
-              return
-            }
             var ops = [
               { op: 'set', path: ['provider'], value: item.provider },
               { op: 'set', path: ['model'], value: item.id },
@@ -665,10 +1335,7 @@ window.__ModuleLoader__.load({
               var supported = item.reasoning.efforts.some(function (lvl) { return lvl && lvl.id === effort })
               if (!supported) ops.push({ op: 'set', path: ['reasoningEffort'], value: '' })
             }
-            var run = form !== undefined && form !== null && typeof form.mutate === 'function'
-              ? form.mutate(ops).catch(function () { return false })
-              : Promise.resolve(false)
-            run.then(function (ok) { if (!ok) reportFailure(t.failed) })
+            mutateOps(form, ops).then(function (ok) { if (!ok) reportFailure(t.failed) })
             setOpen(false)
             dismiss()
           }
@@ -677,268 +1344,76 @@ window.__ModuleLoader__.load({
             if (locked) return
             var ops = [{ op: 'set', path: ['reasoningEffort'], value: nextEffort }]
             if (!enabled && provider !== '' && model !== '') ops.push({ op: 'set', path: ['enabled'], value: true })
-            var run = form !== undefined && form !== null && typeof form.mutate === 'function'
-              ? form.mutate(ops).catch(function () { return false })
-              : Promise.resolve(false)
-            run.then(function (ok) { if (!ok) reportFailure(t.failed) })
+            mutateOps(form, ops).then(function (ok) { if (!ok) reportFailure(t.failed) })
           }
 
-          var attachHScroll = function (el) {
-            if (el === null || el === undefined || typeof el.addEventListener !== 'function') return
-            if (el.__caHScrollAttached) return
-            el.__caHScrollAttached = true
-
-            el.addEventListener('wheel', function (event) {
-              if (el.scrollWidth <= el.clientWidth) return
-              var delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
-              if (delta === 0) return
-              el.scrollLeft += delta
-              event.preventDefault()
-              event.stopPropagation()
-            }, { passive: false })
-
-            var moved = false
-            el.addEventListener('mousedown', function (event) {
-              if (event.button !== 0 || el.scrollWidth <= el.clientWidth) return
-              var startX = event.clientX
-              var startLeft = el.scrollLeft
-              moved = false
-              var onMove = function (moveEvent) {
-                var dx = moveEvent.clientX - startX
-                if (Math.abs(dx) > 4) moved = true
-                if (moved) el.scrollLeft = startLeft - dx
-              }
-              var onUp = function () {
-                if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-                  window.removeEventListener('mousemove', onMove)
-                  window.removeEventListener('mouseup', onUp)
-                }
-                setTimeout(function () { moved = false }, 0)
-              }
-              if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-                window.addEventListener('mousemove', onMove)
-                window.addEventListener('mouseup', onUp)
-              }
-            })
-
-            el.addEventListener('click', function (event) {
-              if (!moved) return
-              moved = false
-              event.preventDefault()
-              event.stopPropagation()
-            }, true)
-          }
-
-          var stepScroll = function (event, delta) {
-            var btn = event.currentTarget
-            var strip = btn && btn.parentElement ? btn.parentElement.querySelector('.ca-menuEffortBar, .ca-menuTabs') : null
-            if (strip) strip.scrollLeft += delta
+          var chooseStrategy = function (nextStrategy) {
+            if (locked || nextStrategy === strategy) return
+            write(form, 'strategy', nextStrategy).then(function (ok) { if (!ok) reportFailure(t.failed) })
           }
 
           var panel = null
           if (open) {
-            var sticky = []
-            if (models.length > 4) {
-              sticky.push(h('div', { key: '__search_wrap__', className: 'ca-menuSearchWrap' },
-                h('input', {
-                  key: '__search__',
-                  type: 'text',
-                  className: 'ca-menuSearch',
-                  placeholder: t.searchPlaceholder,
-                  'aria-label': t.searchPlaceholder,
-                  value: query,
-                  onChange: function (event) { setQuery(event.target.value) },
-                  onKeyDown: function (event) {
-                    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Tab') {
-                      event.stopPropagation()
-                    } else if (event.key === 'Escape') {
-                      event.stopPropagation()
-                      if (query !== '') setQuery('')
-                      else {
-                        setSelectedTab(null)
-                        setOpen(false)
-                      }
-                    }
-                  },
-                }),
-                query !== ''
-                  ? h('button', {
-                    key: '__clear__',
-                    type: 'button',
-                    className: 'ca-menuSearchClear',
-                    'aria-label': t.searchClear,
-                    onClick: function () { setQuery('') },
-                  }, '×')
-                  : null))
-            }
+            var extraSticky = []
+            // 策略快捷切换行
+            extraSticky.push(h('div', { key: '__strategy_wrap__', className: 'ca-hStrip' },
+              h('span', { key: '__st_label__', className: 'ca-menuEffortLabel' }, t.strategy + ':'),
+              h('div', { key: '__st_pills__', className: 'ca-menuEffortBar', role: 'group', 'aria-label': t.strategy },
+                h('button', {
+                  key: 'minimax',
+                  type: 'button',
+                  className: 'ca-menuEffortPill',
+                  'data-menu-strategy': 'minimax',
+                  'data-selected': strategy === 'minimax' ? 'true' : 'false',
+                  disabled: locked,
+                  onClick: function () { chooseStrategy('minimax') },
+                }, t.strategyMinimaxShort),
+                h('button', {
+                  key: 'breakthrough',
+                  type: 'button',
+                  className: 'ca-menuEffortPill',
+                  'data-menu-strategy': 'breakthrough',
+                  'data-selected': strategy === 'breakthrough' ? 'true' : 'false',
+                  disabled: locked,
+                  onClick: function () { chooseStrategy('breakthrough') },
+                }, t.strategyBreakthroughShort),
+                h('button', {
+                  key: 'proactive',
+                  type: 'button',
+                  className: 'ca-menuEffortPill',
+                  'data-menu-strategy': 'proactive',
+                  'data-selected': strategy === 'proactive' ? 'true' : 'false',
+                  disabled: locked,
+                  onClick: function () { chooseStrategy('proactive') },
+                }, t.strategyProactiveShort))))
+
             if (provider !== '' && model !== '' && effortChoices.length > 1) {
-              sticky.push(h('div', { key: '__effort_wrap__', className: 'ca-hStrip' },
-                h('span', { key: '__label__', className: 'ca-menuEffortLabel' }, t.effort + ':'),
-                h('button', {
-                  key: '__effort_prev__',
-                  type: 'button',
-                  className: 'ca-scrollBtn',
-                  'aria-label': 'Scroll left',
-                  onClick: function (event) { stepScroll(event, -100) },
-                }, '‹'),
-                h('div', {
-                  key: '__effort__',
-                  className: 'ca-menuEffortBar',
-                  role: 'group',
-                  'aria-label': t.effort,
-                  ref: attachHScroll,
-                },
-                effortChoices.map(function (level) {
-                  var active = effort === level.id
-                  return h('button', {
-                    key: level.id || '__default__',
-                    type: 'button',
-                    className: 'ca-menuEffortPill',
-                    'data-selected': active ? 'true' : 'false',
-                    disabled: locked,
-                    onClick: function () { chooseEffort(level.id) },
-                  }, level.name)
-                })),
-                h('button', {
-                  key: '__effort_next__',
-                  type: 'button',
-                  className: 'ca-scrollBtn',
-                  'aria-label': 'Scroll right',
-                  onClick: function (event) { stepScroll(event, 100) },
-                }, '›')))
-            }
-            var grouped = {}
-            var groupOrder = []
-            for (var i = 0; i < models.length; i += 1) {
-              var rawItem = models[i]
-              if (!Object.prototype.hasOwnProperty.call(grouped, rawItem.provider)) {
-                grouped[rawItem.provider] = { name: rawItem.providerName, items: [] }
-                groupOrder.push(rawItem.provider)
-              }
-              grouped[rawItem.provider].items.push(rawItem)
+              extraSticky.push(renderEffortStrip(t, effortChoices, effort, locked, chooseEffort))
             }
 
-            var activeTab = selectedTab
-            if (activeTab === null || (activeTab !== '__all__' && !Object.prototype.hasOwnProperty.call(grouped, activeTab))) {
-              activeTab = provider !== '' && Object.prototype.hasOwnProperty.call(grouped, provider)
-                ? provider
-                : (groupOrder.length > 0 ? groupOrder[0] : '__all__')
-            }
-
-            if (groupOrder.length > 1) {
-              sticky.push(h('div', { key: '__tabs_wrap__', className: 'ca-hStrip' },
-                h('button', {
-                  key: '__tabs_prev__',
-                  type: 'button',
-                  className: 'ca-scrollBtn',
-                  'aria-label': 'Scroll left',
-                  onClick: function (event) { stepScroll(event, -120) },
-                }, '‹'),
-                h('div', {
-                  key: '__tabs__',
-                  className: 'ca-menuTabs',
-                  role: 'tablist',
-                  'aria-label': t.menuPick,
-                  ref: attachHScroll,
-                },
-                groupOrder.map(function (gid) {
-                  var active = query.trim() === '' && activeTab === gid
-                  return h('button', {
-                    key: gid,
-                    type: 'button',
-                    role: 'tab',
-                    'aria-selected': active,
-                    className: 'ca-menuTab',
-                    'data-active': active ? 'true' : 'false',
-                    ref: active ? function (el) {
-                      if (el && el.dataset && !el.dataset.caScrolled && typeof el.scrollIntoView === 'function') {
-                        el.dataset.caScrolled = '1'
-                        el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-                      }
-                    } : undefined,
-                    onClick: function (targetId) {
-                      return function () {
-                        setQuery('')
-                        setSelectedTab(targetId)
-                      }
-                    }(gid),
-                  }, grouped[gid].name)
-                }).concat([
-                  h('button', {
-                    key: '__all__',
-                    type: 'button',
-                    role: 'tab',
-                    'aria-selected': query.trim() === '' && activeTab === '__all__',
-                    className: 'ca-menuTab',
-                    'data-active': query.trim() === '' && activeTab === '__all__' ? 'true' : 'false',
-                    onClick: function () {
-                      setQuery('')
-                      setSelectedTab('__all__')
-                    },
-                  }, t.allProviders),
-                ])),
-                h('button', {
-                  key: '__tabs_next__',
-                  type: 'button',
-                  className: 'ca-scrollBtn',
-                  'aria-label': 'Scroll right',
-                  onClick: function (event) { stepScroll(event, 120) },
-                }, '›')))
-            }
-
-            var listItems = []
-            if (catalog.status === 'loading' || (!remoteReady && catalog.status === 'idle')) {
-              listItems.push(h('div', { key: '__loading__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.loading))
-            } else if (catalog.status === 'error') {
-              listItems.push(h('div', { key: '__failed__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.menuFailed))
-            } else if (catalog.status === 'ready' && models.length === 0) {
-              listItems.push(h('div', { key: '__empty__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.menuEmpty))
-            } else {
-              var needle = query.trim().toLowerCase()
-              var visibleGroups = needle !== '' || activeTab === '__all__'
-                ? groupOrder
-                : (Object.prototype.hasOwnProperty.call(grouped, activeTab) ? [activeTab] : groupOrder)
-              var showGroupHeader = visibleGroups.length > 1
-              var renderedCount = 0
-              for (var g = 0; g < visibleGroups.length; g += 1) {
-                var gid = visibleGroups[g]
-                var bucket = grouped[gid]
-                var filtered = []
-                for (var idx = 0; idx < bucket.items.length; idx += 1) {
-                  var candidate = bucket.items[idx]
-                  if (needle !== '') {
-                    var haystack = (candidate.name + ' ' + candidate.id + ' ' + candidate.providerName + ' ' + candidate.provider).toLowerCase()
-                    if (haystack.indexOf(needle) === -1) continue
-                  }
-                  filtered.push(candidate)
-                }
-                if (filtered.length === 0) continue
-                if (showGroupHeader) {
-                  listItems.push(h('div', { key: '__grp_' + gid, className: 'ca-menuGroupLabel' }, bucket.name))
-                }
-                for (var fi = 0; fi < filtered.length; fi += 1) {
-                  var entry = filtered[fi]
-                  var selected = enabled && entry.provider === provider && entry.id === model
-                  renderedCount += 1
-                  listItems.push(h('button', {
-                    key: entry.provider + '/' + entry.id,
-                    type: 'button',
-                    className: 'ca-menuItem',
-                    'data-selected': selected ? 'true' : 'false',
-                    onClick: function (target) { return function () { choose(target) } }(entry),
-                  },
-                  h('span', { className: 'ca-menuItemName' }, entry.name),
-                  selected ? h('span', { className: 'ca-menuCheck', 'aria-hidden': 'true' }, '✓') : null))
-                }
-              }
-              if (renderedCount === 0 && models.length > 0) {
-                listItems.push(h('div', { key: '__search_empty__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.searchEmpty))
-              }
-            }
+            var built = renderCatalogBrowser({
+              t: t,
+              models: models,
+              catalog: catalog,
+              remoteReady: remoteReady,
+              query: query,
+              setQuery: setQuery,
+              selectedTab: selectedTab,
+              setSelectedTab: setSelectedTab,
+              defaultProvider: provider,
+              searchPlaceholder: t.searchPlaceholder,
+              extraSticky: extraSticky,
+              isSelected: function (entry) { return enabled && entry.provider === provider && entry.id === model },
+              onSelect: choose,
+              onEscapeClose: function () {
+                setSelectedTab(null)
+                setOpen(false)
+              },
+            })
 
             panel = h('div', { className: 'ca-menuPanel', role: 'group', 'aria-label': t.menuPick },
-              sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, sticky) : null,
-              h('div', { className: 'ca-menuList' }, listItems),
+              built.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, built.sticky) : null,
+              h('div', { className: 'ca-menuList' }, built.listItems),
               !enabled ? h('div', { key: '__notice__', className: 'ca-menuNotice' }, t.menuNotice) : null)
           }
 
