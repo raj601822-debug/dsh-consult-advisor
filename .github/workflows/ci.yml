@@ -31,5 +31,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: npm install --no-audit --no-fund
       - name: Validate the plugin market index against the DSH format
         run: node scripts/check-index.mjs
