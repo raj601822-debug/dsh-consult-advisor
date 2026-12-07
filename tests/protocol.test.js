@@ -1,0 +1,72 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import { MAX_BODY_BYTES, parseAdvisorOutput } from '../src/advisor-protocol.js'
+
+const PROSE = [
+  '1. Requirements — you asked for a merge that keeps the original order; the code does that.',
+  '2. Risks — grouping then merging can reorder items when the input is A, B, A. Check with: add a test using that sequence.',
+].join('\n\n')
+
+test('散文建议直接采用，不再要求 JSON', () => {
+  const parsed = parseAdvisorOutput(PROSE)
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.text, PROSE)
+  assert.equal(parsed.verdict, 'issues_found')
+})
+
+test('中文散文建议同样采用', () => {
+  const parsed = parseAdvisorOutput('1. 需求核对：你要求保留原顺序，代码做到了。\n2. 风险：A、B、A 输入下分组后合并会重排。检查：补一个该序列的用例。')
+  assert.equal(parsed.ok, true)
+  assert.ok(parsed.text.includes('需求核对'))
+})
+
+test('去掉包裹整段的代码围栏', () => {
+  const parsed = parseAdvisorOutput(`\`\`\`\n${PROSE}\n\`\`\``)
+  assert.equal(parsed.ok, true)
+  assert.ok(!parsed.text.includes('```'))
+  assert.ok(parsed.text.startsWith('1. Requirements'))
+})
+
+test('空输出判 empty_output', () => {
+  assert.equal(parseAdvisorOutput('').reason, 'empty_output')
+  assert.equal(parseAdvisorOutput('   \n  ').reason, 'empty_output')
+  assert.equal(parseAdvisorOutput(undefined).reason, 'empty_output')
+})
+
+test('超长正文按字节截断并注明被截断，不整份丢弃', () => {
+  const parsed = parseAdvisorOutput('长'.repeat(MAX_BODY_BYTES))
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.truncated, true)
+  assert.ok(Buffer.byteLength(parsed.text, 'utf8') <= MAX_BODY_BYTES + 200)
+  assert.ok(parsed.text.includes('cut off'))
+})
+
+test('“一切正常”的一句话收尾归为 on_track', () => {
+  for (const text of [
+    'Everything is on track. No issues found.',
+    'All requirements are met. Nothing to flag.',
+    'Looks correct and complete — nothing further to check.',
+  ]) {
+    assert.equal(parseAdvisorOutput(text).verdict, 'on_track', text)
+  }
+})
+
+test('明说无法判断时归为 insufficient_evidence', () => {
+  for (const text of [
+    'I cannot judge whether the migration is safe; no tool results are visible yet.',
+    'There is not enough information in the conversation to verify this.',
+  ]) {
+    assert.equal(parseAdvisorOutput(text).verdict, 'insufficient_evidence', text)
+  }
+})
+
+test('有具体风险时归为 issues_found', () => {
+  assert.equal(parseAdvisorOutput('2. Risks — the unchecked caller at line 40 will break.').verdict, 'issues_found')
+})
+
+test('不再拒绝"看起来像 JSON"的输入（散文协议不解析结构）', () => {
+  const parsed = parseAdvisorOutput('{"verdict":"on_track"}')
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.text, '{"verdict":"on_track"}')
+})

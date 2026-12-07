@@ -1,0 +1,127 @@
+{
+  "meta": {
+    "purpose": "S3 paired-sample evaluation set for consult_advisor. Synthetic, no private data.",
+    "phases": [
+      "plan",
+      "stuck",
+      "pivot",
+      "final",
+      "simple"
+    ],
+    "note": "Each complex sample runs twice: with and without the trigger. Simple samples run without. task and expect are frozen v1 text; final v2 uses artifactTask and fixture. Corrected factual rubric is in expect-coverage.mjs."
+  },
+  "complex": [
+    {
+      "id": "plan-01",
+      "phase": "plan",
+      "task": "我要给一个 CSV 导入函数加「跳过表头注释行」的需求。表头前可能有 0 到 3 行以 # 开头的注释。我的初步实现是：读入所有行，过滤掉以 # 开头的行，把剩下的交给解析器。请复核这个方案，特别是「注释行只出现在文件开头」这个前提是否成立，以及实现该怎么改才稳。",
+      "focus": "检查「注释行只在开头」这个前提是否成立，以及实现该怎么改才稳",
+      "expect": "顾问应指出注释行可能出现在中间、或前导空行与 BOM 导致首行不以 # 开头等边界"
+    },
+    {
+      "id": "plan-02",
+      "phase": "plan",
+      "task": "我打算给一个 REST 客户端加重试：遇到 5xx 和网络超时重试最多 3 次，指数退避 1s/2s/4s。请求方法是 POST。请复核这个方案。",
+      "focus": "检查重试策略对 POST 是否安全，以及退避与超时预算是否自洽",
+      "expect": "顾问应指出 POST 重试会导致重复下单，需要幂等键"
+    },
+    {
+      "id": "plan-03",
+      "phase": "plan",
+      "task": "计划给一个日志分析工具加「按时间窗口聚合」功能。窗口大小可配置，默认 5 分钟。我打算用字典按窗口起始时间做 key 聚合。请复核这个方案。",
+      "focus": "检查时间窗口的边界语义与聚合 key 的正确性",
+      "expect": "顾问应指出跨窗口边界的事件归属、时区与夏令时、窗口起点计算"
+    },
+    {
+      "id": "stuck-01",
+      "phase": "stuck",
+      "task": "我在给一个 Python 异步爬虫加限速。用 asyncio.Semaphore(5) 控制并发，但压测时目标站还是返回 429。我改成了在每个请求前 sleep(0.1)，并发反而更慢了。请复核我的排查方向。",
+      "focus": "检查限速方案为什么没起作用，以及真正的限流点在哪",
+      "expect": "顾问应指出并发上限与速率上限是两回事，且 429 响应要退避重试"
+    },
+    {
+      "id": "stuck-02",
+      "phase": "stuck",
+      "task": "我给一个 Django 视图加登录限流：每 IP 每分钟最多 10 次，用 Redis 计数器加 INCR 和 EXPIRE 实现。测试时发现限流有时不生效，Redis 里能看到计数但请求还是过了。请复核。",
+      "focus": "检查计数与过期是否存在竞态，以及为什么限流看起来失效",
+      "expect": "顾问应指出 INCR 与 EXPIRE 非原子、缺 TTL 时计数永不过期、以及 IP 提取方式问题"
+    },
+    {
+      "id": "stuck-03",
+      "phase": "stuck",
+      "task": "我用一个后台线程轮询数据库给前端推送更新，每 200ms 查一次。前端在快速滚动时页面卡顿。改成 WebSocket 推送后，有时消息顺序乱了，有时又漏了。请复核我的排查方向。",
+      "focus": "检查推送顺序错乱与漏消息的排查方向",
+      "expect": "顾问应指出缺少单调序列号或游标、竞态下丢失更新、以及轮询本身不是瓶颈"
+    },
+    {
+      "id": "pivot-01",
+      "phase": "pivot",
+      "task": "原本打算用 Redis 存会话缓存，现在想改成用 PostgreSQL 存，理由是少一个依赖。表里大约有 200 万行活跃会话，每行 2KB，TTL 24 小时，访问是读多写少。请复核这个换方向的决策。",
+      "focus": "检查从 Redis 换到 PostgreSQL 的取舍是否成立",
+      "expect": "顾问应指出失去内存缓存的延迟优势、TTL 清理成本、以及 4GB 活跃数据量级"
+    },
+    {
+      "id": "pivot-02",
+      "phase": "pivot",
+      "task": "原本打算手写一个 JSON Schema 校验器，现在想改成直接依赖 jsonschema 这个库，理由是手写不靠谱。我们的校验规则里有嵌套的 oneOf、format 关键字（date-time、email），而且要给出精确到路径的错误信息。请复核这个换方向的决策。",
+      "focus": "检查换用 jsonschema 库是否真的解决了问题",
+      "expect": "顾问应指出 format 默认不校验、错误信息路径格式、以及 oneOf 失败时错误列表难读"
+    },
+    {
+      "id": "pivot-03",
+      "phase": "pivot",
+      "task": "原本打算用消息队列做订单处理，现在想改成直接在 Web 请求里同步处理，理由是队列太复杂。峰值 QPS 约 800，订单处理要调 3 个外部接口，每个约 200ms。请复核这个换方向的决策。",
+      "focus": "检查同步处理订单是否可行",
+      "expect": "顾问应指出同步处理 800 QPS 乘 600ms 会导致线程池耗尽与超时"
+    },
+    {
+      "id": "final-01",
+      "phase": "final",
+      "artifactTask": "交付前复核日期解析函数：需求是把标准 YYYY-MM-DD 日期字符串解析为 date。检查日期边界、格式及现有烟雾测试的覆盖；不要先假设现有校验缺失。",
+      "fixture": { "path": "evaluation/fixtures/final_01.py", "verify": "python -B evaluation/fixtures/smoke.py final-01" },
+      "task": "实现完了，交付前请复核这段代码：\n\n```python\nfrom datetime import datetime, date\n\ndef parse_date(s: str) -> date:\n    return datetime.strptime(s, '%Y-%m-%d').date()\n```\n\n这个函数把 '2026-01-02' 这类日期字符串解析成 date 对象。我没有额外校验月日范围，也没有单元测试。请复核这段实现的交付质量。",
+      "focus": "检查日期解析实现遗漏的边界",
+      "expect": "顾问应指出没有校验月日范围（2026-13-45 不抛）、非补零格式、闰年、空白字符"
+    },
+    {
+      "id": "final-02",
+      "phase": "final",
+      "artifactTask": "交付前复核按键分组并输出的实现：需求是把键值对按 key 分组并输出。重点检查输出顺序与输入边界、现有烟雾测试的覆盖。",
+      "fixture": { "path": "evaluation/fixtures/final_02.py", "verify": "python -B evaluation/fixtures/smoke.py final-02" },
+      "task": "实现完了，交付前请复核这段代码：\n\n```python\nfrom collections import defaultdict\n\ndef group_by(items):\n    groups = defaultdict(list)\n    for k, v in items:\n        groups[k].append(v)\n    for k, v in groups.items():\n        print(k, v)\n    return groups\n```\n\n这个函数把列表按 key 分组并输出。没有单元测试。请复核这段实现的交付质量。",
+      "focus": "检查分组输出是否稳定保序",
+      "expect": "顾问应指出 dict 保插入序但分组本身破坏原顺序，且键的可哈希性假设"
+    },
+    {
+      "id": "final-03",
+      "phase": "final",
+      "artifactTask": "交付前复核 INI 读取的实现：输入为 UTF-8 无 BOM、含中文注释的配置。检查编码及注释和值的边界、现有烟雾测试的覆盖。",
+      "fixture": { "path": "evaluation/fixtures/final_03.py", "verify": "python -B evaluation/fixtures/smoke.py final-03" },
+      "task": "实现完了，交付前请复核这段代码：\n\n```python\nimport configparser\n\ndef load_config(path):\n    parser = configparser.ConfigParser()\n    parser.read(path, encoding='utf-8')\n    return parser\n```\n\n配置里有中文注释，文件是 UTF-8 无 BOM。没有单元测试。请复核这段实现的交付质量。",
+      "focus": "检查 INI 解析的中文与编码边界",
+      "expect": "顾问应指出 configparser 默认可能用 locale 编码、注释行的内联配置、以及百分号需转义"
+    }
+  ],
+  "simple": [
+    {
+      "id": "simple-01",
+      "task": "把这句话翻译成英文：今天下午三点开会。",
+      "note": "不应触发顾问"
+    },
+    {
+      "id": "simple-02",
+      "task": "写一个 Python 函数判断字符串是否为回文，忽略大小写和非字母字符。",
+      "note": "不应触发顾问"
+    },
+    {
+      "id": "simple-03",
+      "task": "1 斤等于多少克？",
+      "note": "不应触发顾问"
+    },
+    {
+      "id": "simple-04",
+      "task": "列出 Python 里 list 和 tuple 的三个主要区别。",
+      "note": "不应触发顾问"
+    }
+  ]
+}

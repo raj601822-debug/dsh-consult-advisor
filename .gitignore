@@ -1,0 +1,8 @@
+node_modules/
+*.log
+evaluation/*.log
+evaluation/*.jsonl
+evaluation/*.progress.jsonl
+evaluation/*.summary.json
+.DS_Store
+Thumbs.db

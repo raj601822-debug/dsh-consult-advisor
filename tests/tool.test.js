@@ -1,0 +1,408 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import { normalizeConfig } from '../src/config.js'
+import { createRuntime } from '../src/runtime.js'
+import { createTool as createRealTool, renderConversation } from '../src/tool.js'
+
+const ADVICE = '1. Requirements — the merge keeps order.\n2. Risks — A, B, A input reorders. Check with a test.'
+
+const createTool = (ctx, config, runtime) => createRealTool(ctx, config, runtime, session => ctx.observe(session))
+
+const CONFIG = normalizeConfig({
+  enabled: true,
+  pilotPreset: 'pilot',
+  provider: 'llm-deepseek',
+  model: 'deepseek-v4',
+}).config
+
+function sessionEvents({ humanText = '把两个已排序数组合并，保留原顺序' } = {}) {
+  return [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: humanText }], source: { kind: 'user' } } },
+    { seq: 3, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '先分组再合并' }] } } },
+    { seq: 4, type: 'tool/call', data: { turn: 1, step: 1, callId: 'c1', name: 'read', arguments: '{}' } },
+    { seq: 5, type: 'tool/result', data: { turn: 1, step: 1, message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'def merge(a, b): ...' }] } } },
+    { seq: 6, type: 'tool/call', data: { turn: 1, step: 2, callId: 'call-1', name: 'consult_advisor', arguments: '{}' } },
+  ]
+}
+
+function makeCtx({ answer, advisorOutput = ADVICE, events = sessionEvents() } = {}) {
+  const calls = { asked: 0, streamed: 0, payload: undefined }
+  const ctx = {
+    calls,
+    events,
+    observe: () => ({ events, overflow: false, turn: 1 }),
+    get: () => undefined,
+    userQuestions: {
+      async ask() {
+        calls.asked += 1
+        if (answer === undefined) throw new Error('no answerer')
+        return { answers: [{ id: 'consult-advisor-send', selected: answer }] }
+      },
+    },
+    llm: {
+      async prepareCall(config) {
+        return {
+          config: { ...config },
+          async *stream(input) {
+            calls.streamed += 1
+            calls.payload = input.messages[0].content[0].text
+            yield { type: 'text-delta', index: 0, text: advisorOutput }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }
+      },
+    },
+  }
+  return ctx
+}
+
+const AGENT = {
+  session: { id: 'session-1', header: { agentPreset: 'pilot', delegationDepth: 0, isSeeded: false } },
+}
+
+function exec(extra = {}) {
+  return { agent: AGENT, callId: 'call-1', signal: new AbortController().signal, parent: undefined, ...extra }
+}
+
+test('发送完整对话：用户消息、助手正文与工具结果都在', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'ok')
+  const payload = ctx.calls.payload
+  assert.ok(payload.includes('把两个已排序数组合并'))
+  assert.ok(payload.includes('先分组再合并'))
+  assert.ok(payload.includes('def merge(a, b): ...'), '工具结果正文必须转发，不是摘要')
+  assert.ok(payload.includes('### Tool result (read)'))
+})
+
+test('顾问散文建议原样回到主模型，不再是 findings 数组', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.equal(result.advice, ADVICE)
+  assert.equal(result.verdict, 'issues_found')
+  assert.equal(result.findings, undefined)
+})
+
+test('没有触发词也能咨询（主模型自主决定）', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'], events: sessionEvents({ humanText: '普通需求，没有触发词' }) })
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.equal(ctx.calls.asked, 1)
+})
+
+test('phase 与 focus 都可省略', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({}, exec())
+  assert.equal(result.status, 'ok')
+  assert.ok(ctx.calls.payload.includes('Review phase: plan'))
+})
+
+test('focus 作为附注追加到对话末尾', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  await createTool(ctx, CONFIG, createRuntime()).execute({ focus: '看看迁移有没有漏掉调用方' }, exec())
+  assert.ok(ctx.calls.payload.includes('看看迁移有没有漏掉调用方'))
+})
+
+test('confirmBeforeSend=false 时跳过确认直接外发（完全对齐 MiniMax）', async () => {
+  const ctx = makeCtx({ advisorOutput: ADVICE })
+  const config = { ...CONFIG, confirmBeforeSend: false }
+  const result = await createTool(ctx, config, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.equal(ctx.calls.asked, 0)
+  assert.equal(ctx.calls.streamed, 1)
+})
+
+test('默认开启确认：拒绝时零外发', async () => {
+  const ctx = makeCtx({ answer: ['不发送'] })
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'not_confirmed')
+  assert.equal(ctx.calls.streamed, 0)
+})
+
+test('没有应答端视为未确认', async () => {
+  const ctx = makeCtx({ advisorOutput: ADVICE })
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'not_confirmed')
+  assert.equal(ctx.calls.streamed, 0)
+})
+
+test('超过单轮上限后被 turn_limit 拦下', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  const runtime = createRuntime()
+  const tool = createTool(ctx, { ...CONFIG, maxConsultationsPerTurn: 1 }, runtime)
+  assert.equal((await tool.execute({ phase: 'plan' }, exec())).status, 'ok')
+  assert.equal((await tool.execute({ phase: 'final' }, exec())).status, 'turn_limit')
+  assert.equal(ctx.calls.streamed, 1)
+})
+
+test('默认同一轮支持多次咨询（覆盖动手前 plan 与收尾 final）', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  const runtime = createRuntime()
+  const tool = createTool(ctx, CONFIG, runtime)
+  assert.equal((await tool.execute({ phase: 'plan' }, exec())).status, 'ok')
+  assert.equal((await tool.execute({ phase: 'final' }, exec())).status, 'ok')
+  assert.equal(ctx.calls.streamed, 2)
+})
+
+test('空对话不发起咨询', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'], events: [] })
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'not_applicable')
+  assert.equal(result.reason, 'empty_conversation')
+  assert.equal(ctx.calls.asked, 0)
+})
+
+test('嵌套调用不发起咨询', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec({ parent: Symbol('parent') }))
+  assert.equal(result.status, 'not_applicable')
+  assert.equal(ctx.calls.streamed, 0)
+})
+
+test('非试点会话不发起咨询', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  const other = { session: { id: 's', header: { agentPreset: 'other' } } }
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec({ agent: other }))
+  assert.equal(result.status, 'not_applicable')
+})
+
+test('超长对话被裁剪并注明省略，首条需求仍在', async () => {
+  const events = [{ seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: 'ORIGINAL TASK' }], source: { kind: 'user' } } }]
+  for (let i = 0; i < 300; i += 1) {
+    events.push({ seq: 3 + i, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: `第${i}条 `.repeat(200) }] } } })
+  }
+  const ctx = makeCtx({ answer: ['发送这一次'], events })
+  const config = { ...CONFIG, maxConversationBytes: 8000 }
+  const result = await createTool(ctx, config, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.ok(ctx.calls.payload.includes('ORIGINAL TASK'))
+  assert.ok(ctx.calls.payload.includes('earlier message(s) omitted'))
+})
+
+test('确认期间对话变化则判 stale，不外发', async () => {
+  const events = sessionEvents()
+  const ctx = makeCtx({ events })
+  ctx.userQuestions.ask = async () => {
+    events.push({ seq: 7, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '新增内容' }] } } })
+    return { answers: [{ id: 'consult-advisor-send', selected: ['发送这一次'] }] }
+  }
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'stale')
+  assert.equal(ctx.calls.streamed, 0)
+})
+
+test('顾问输出为空判 invalid_output', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'], advisorOutput: '   ' })
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'invalid_output')
+})
+
+test('用量字段白名单过滤', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  ctx.llm.prepareCall = async config => ({
+    config: { ...config },
+    async *stream() {
+      yield { type: 'text-delta', index: 0, text: ADVICE }
+      yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30, vendorField: 1 } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.deepEqual(result.usage, { inputTokens: 10, outputTokens: 20, totalTokens: 30 })
+})
+
+test('renderConversation 给工具结果标注工具名与失败状态', () => {
+  const text = renderConversation({
+    messages: [
+      { role: 'user', content: '需求' },
+      { role: 'assistant', content: '方案' },
+      { role: 'tool', name: 'bash', content: '输出', isError: true },
+    ],
+    omitted: 2,
+  }, 'final', '')
+  assert.ok(text.includes('Review phase: final'))
+  assert.ok(text.includes('2 earlier message(s) omitted'))
+  assert.ok(text.includes('### Tool result (bash, failed)'))
+})
+
+test('focus 包含疑似凭据时被拦截且零外发', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute(
+    { phase: 'plan', focus: '请检查 sk-1234567890abcdef1234567890' },
+    exec(),
+  )
+  assert.equal(result.status, 'blocked_content')
+  assert.equal(result.reason, 'focus_contains_sensitive_content')
+  assert.equal(ctx.calls.asked, 0)
+  assert.equal(ctx.calls.streamed, 0)
+})
+
+test('对话中的图片块会随请求一并传给顾问模型', async () => {
+  const imgBlock = { type: 'image', attachment: { attachmentId: 'img-1', mediaType: 'image/png' } }
+  const events = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: '看这张截图' }, imgBlock], source: { kind: 'user' } } },
+  ]
+  let sentContent
+  const ctx = makeCtx({ answer: ['发送这一次'], events })
+  ctx.llm.prepareCall = async config => ({
+    config: { ...config },
+    async *stream(input) {
+      ctx.calls.streamed += 1
+      sentContent = input.messages[0].content
+      yield { type: 'text-delta', index: 0, text: ADVICE }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  const result = await createTool(ctx, { ...CONFIG, confirmBeforeSend: false }, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.equal(sentContent.length, 2)
+  assert.equal(sentContent[0].type, 'text')
+  assert.deepEqual(sentContent[1], imgBlock)
+})
+
+test('默认路径优先用 sessionQuery.observeSession 读取跨轮全量对话并释放租约', async () => {
+  let disposed = 0
+  let observedId
+  let sentPayload
+  const ctx = {
+    get: name => (name === 'sessionQuery'
+      ? {
+          async observeSession(sessionId) {
+            observedId = sessionId
+            return {
+              source: 'live',
+              events: [
+                { seq: 1, type: 'turn/start', data: { turn: 1 } },
+                { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: '第一轮任务' }], source: { kind: 'user' } } },
+                { seq: 3, type: 'turn/end', data: { turn: 1 } },
+                { seq: 4, type: 'turn/start', data: { turn: 2 } },
+                { seq: 5, type: 'user/message', data: { content: [{ type: 'text', text: '第二轮补充' }], source: { kind: 'user' } } },
+              ],
+              [Symbol.dispose]() { disposed += 1 },
+            }
+          },
+        }
+      : undefined),
+    llm: {
+      async prepareCall(config) {
+        return {
+          config: { ...config },
+          async *stream(input) {
+            sentPayload = input.messages[0].content[0].text
+            yield { type: 'text-delta', index: 0, text: ADVICE }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }
+      },
+    },
+  }
+  const tool = createRealTool(ctx, { ...CONFIG, confirmBeforeSend: false }, createRuntime())
+  const result = await tool.execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.equal(observedId, 'session-1')
+  assert.equal(disposed, 1)
+  assert.ok(sentPayload.includes('第一轮任务'))
+  assert.ok(sentPayload.includes('第二轮补充'))
+})
+
+test('requireOwnerSource 开启且没有人工消息时返回 not_applicable', async () => {
+  const events = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '自动续轮' }] } } },
+  ]
+  const ctx = makeCtx({ answer: ['发送这一次'], events })
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'not_applicable')
+  assert.equal(result.reason, 'no_owner_user_message')
+})
+
+test('外发对话默认执行机器标识与凭据脱敏，并保留 git SHA 与篇幅软约束', async () => {
+  const sha = 'a'.repeat(40)
+  const events = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: `请检查 C:\\Users\\Alice\\secret.env 和 alice@example.com，commit ${sha}` }], source: { kind: 'user' } } },
+    { seq: 3, type: 'tool/call', data: { callId: 'c1', name: 'read', arguments: '{}' } },
+    { seq: 4, type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'api_key="mySecretTokenValue1234" and sk-1234567890abcdef1234' }] } } },
+  ]
+  const ctx = makeCtx({ events })
+  const result = await createTool(ctx, { ...CONFIG, confirmBeforeSend: false }, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'ok')
+  const payload = ctx.calls.payload
+  assert.ok(payload.includes('[路径已省略]'))
+  assert.ok(payload.includes('[邮箱已省略]'))
+  assert.ok(payload.includes('[凭据已脱敏]'))
+  assert.ok(!payload.includes('mySecretTokenValue1234'))
+  assert.ok(!payload.includes('sk-1234567890abcdef1234'))
+  assert.ok(payload.includes(sha), '正常 40 位 git SHA 不应被误杀')
+  assert.ok(payload.includes('Advisor: keep your response concise'))
+})
+
+test('secretPolicy=block 时正文含高置信凭据直接拦截不外发', async () => {
+  const events = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: '看看这个配置' }], source: { kind: 'user' } } },
+    { seq: 3, type: 'tool/call', data: { callId: 'c1', name: 'read', arguments: '{}' } },
+    { seq: 4, type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: '-----BEGIN RSA PRIVATE KEY-----\nMIIE...' }] } } },
+  ]
+  const ctx = makeCtx({ events })
+  const result = await createTool(ctx, { ...CONFIG, confirmBeforeSend: false, secretPolicy: 'block' }, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'blocked_content')
+  assert.equal(result.reason, 'conversation_contains_sensitive_content')
+  assert.equal(ctx.calls.streamed, 0)
+})
+
+test('profile=security 与 context=compact 会按预期切换系统策略并压缩早期只读工具输出', async () => {
+  const bigRead = 'code\n'.repeat(800)
+  const events = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: '做安全审计' }], source: { kind: 'user' } } },
+    { seq: 3, type: 'tool/call', data: { callId: 'c1', name: 'read', arguments: '{}' } },
+    { seq: 4, type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: `old1-${bigRead}` }] } } },
+    { seq: 5, type: 'tool/call', data: { callId: 'c2', name: 'read', arguments: '{}' } },
+    { seq: 6, type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c2' }, content: [{ type: 'text', text: 'recent-1' }] } } },
+    { seq: 7, type: 'tool/call', data: { callId: 'c3', name: 'read', arguments: '{}' } },
+    { seq: 8, type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c3' }, content: [{ type: 'text', text: 'recent-2' }] } } },
+  ]
+  let sentSystem
+  let sentPayload
+  const ctx = makeCtx({ events })
+  ctx.llm.prepareCall = async config => ({
+    config: { ...config },
+    async *stream(input) {
+      ctx.calls.streamed += 1
+      sentSystem = input.system
+      sentPayload = input.messages[0].content[0].text
+      yield { type: 'text-delta', index: 0, text: ADVICE }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  const result = await createTool(ctx, { ...CONFIG, confirmBeforeSend: false }, createRuntime())
+    .execute({ phase: 'final', profile: 'security', context: 'compact' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.ok(sentSystem.includes('Security review focus'))
+  assert.ok(sentPayload.includes('earlier read output compacted'))
+  assert.ok(sentPayload.includes('recent-1'))
+  assert.ok(sentPayload.includes('recent-2'))
+})
+
+test('focus 含 sha256 摘要不被误判为凭据；max-tokens 有正文时保留截断建议', async () => {
+  const ctx = makeCtx({})
+  ctx.llm.prepareCall = async config => ({
+    config: { ...config },
+    async *stream() {
+      ctx.calls.streamed += 1
+      yield { type: 'text-delta', index: 0, text: ADVICE }
+      yield { type: 'finish', reason: { kind: 'max-tokens' } }
+    },
+  })
+  const result = await createTool(ctx, { ...CONFIG, confirmBeforeSend: false }, createRuntime())
+    .execute({ phase: 'plan', focus: 'sha256:9375e6fe4d8cb0981e9012f7eb74a6c69431d113d844feaadb851de306df7705' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.equal(result.truncated, true)
+  assert.equal(result.advice, ADVICE)
+})
