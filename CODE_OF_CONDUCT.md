@@ -1,32 +1,33 @@
-# 行为准则（Code of Conduct）
+# Code of conduct
 
-## 我们的承诺
+[English](CODE_OF_CONDUCT.md) · [简体中文](CODE_OF_CONDUCT.zh.md)
 
-为了让这个项目保持开放、友好，我们承诺：
+## Our pledge
 
-- 使用友善而不带攻击性的语言；
-- 尊重不同的观点、经验与背景；
-- 优雅地接受建设性的批评；
-- 以社区利益为先；
-- 对自己的错误承担责任并向受影响的人道歉。
+To keep this project open and welcoming, we pledge to:
 
-## 不可接受的行为
+- use friendly, non-hostile language;
+- respect different viewpoints, experiences, and backgrounds;
+- accept constructive criticism gracefully;
+- put the community's interest first;
+- take responsibility for our mistakes and apologize to those affected.
 
-- 带有性意味的言语或图像，以及不受欢迎的关注或调戏；
-- 挑衅、侮辱/贬损的评论，人身攻击或政治/宗教/性别的攻击；
-- 公开或私下的骚扰；
-- 未经明确许可，发布他人的私人信息（物理地址或电子邮箱）；
-- 在专业场合被认为不合适的其他行为。
+## Unacceptable behavior
 
-## 适用范围
+- Sexualized language or imagery, and unwelcome attention or advances;
+- trolling, insulting/derogatory comments, personal or political/religious/gender attacks;
+- public or private harassment;
+- publishing others' private information (physical or email address) without explicit permission;
+- other conduct reasonably considered inappropriate in a professional setting.
 
-本准则适用于本项目所有的社区空间：issue、PR、讨论、提交记录，以及任何代表项目发言的场合。
+## Scope
 
-## 执行
+This code applies to all project community spaces: issues, PRs, discussions, commit messages, and any setting where someone represents the project.
 
-维护者负责解释和执行本准则。发现违反准则的行为时，可以向仓库维护者私下报告。
-所有投诉都会被审查和调查，并在保持隐私的前提下得到处理。
+## Enforcement
 
-## 归属
+Maintainers interpret and enforce this code. Report suspected violations privately to the repository maintainers. All complaints will be reviewed and investigated and handled with respect for privacy.
 
-本准则改编自 [Contributor Covenant](https://www.contributor-covenant.org)，版本 2.1。
+## Attribution
+
+Adapted from the [Contributor Covenant](https://www.contributor-covenant.org), version 2.1.

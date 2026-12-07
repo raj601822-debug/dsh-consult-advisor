@@ -1,100 +1,102 @@
-# 顾问复核：设计说明与演进记录（v0.3.0）
+# Advisor review: design notes and evolution record (v0.3.0)
 
-## 2026-12-07 v0.3.0 演进：从“基础对齐”进入“上下文完整与工程收敛”
+[English](DESIGN.md) · [简体中文](DESIGN.zh.md)
 
-在完成三入口热更新与三档协作模式（`minimax` / `breakthrough` / `proactive`）后，本轮围绕“上下文质量、性能、安全一致性和可观测性”完成收口：
+## 2026-12-07 v0.3.0 evolution: from basic alignment to complete context and engineering convergence
 
-1. **工具调用参数透传（消除核心上下文盲区）**
-   - 此前 `buildConversation()` 只用 `tool/call` 建 `callId -> name` 映射，顾问只看得到工具输出，看不到主模型传了什么文件路径、命令标志或检索词。
-   - 现将 `tool/call` 的归一化参数（`MAX_TOOL_ARGS_BYTES = 2000`，空 `{}` 不附噪音）配对到对应的 `tool/result` 上，渲染为 `Args: ...`。即使工具输出为空，只要有非空参数也保留记录。
-   - `compactConversation()` 压缩早期大段只读输出时，仍保留参数摘要（上限 400 字节）。
-2. **共享外发管线（`src/outbound.js`）**
-   - `src/tool.js` 与 `src/proactive.js` 过去各自维护一套“读快照 → compact → 凭据检查 → 脱敏 → trim → render”逻辑。
-   - 现已统一抽到 `src/outbound.js`，确保两条路径对 `message.content` 与 `message.args` 应用完全一致的 `secretPolicy`（`block`/`mask`）和 `redactBeforeSend`（`scrubText` + `maskSecrets`）。
-3. **修复 4 处 O(N²) UTF-8 字节截断**
-   - `src/redaction.js`（`cutToBytes` / `cutToBytesKeepingEnds`）、`src/conversation.js`（`clip`）、`src/advisor-protocol.js`（`clipToBytes`）原有逐字符 `slice(0, -1)` + 重算 `Buffer.byteLength` 循环，在 100 KB 单条超长消息下耗时约 1.67 秒。
-   - 现统一为一次 `Buffer.from(text, 'utf8')` + 最多回退 3 字节的 UTF-8 续字节对齐，耗时降至 `< 1ms` 且绝不切断中文或 4 字节 emoji。
-4. **中文裁决归类与防误判**
-   - `src/advisor-protocol.js` 的 `ON_TRACK_PATTERNS` / `INSUFFICIENT_PATTERNS` 补齐中文常见表述，并加入转折风险保护（如“整体正常，但是存在并发竞态”仍归为 `issues_found`）。
-5. **轻量运行统计（命令 + UI 双端）**
-   - `src/runtime.js` 新增按 `sessionId` 与全局双维度聚合的纯元数据统计（上限 500 会话防泄漏），`tool.js` 与 `proactive.js` 自动记账；
-   - `src/probe.js` 注册只读端点 `GET /plugins/consult-advisor/stats`（同源/CSRF 校验），设置页「本次运行统计」卡片支持按需拉取与刷新，`/advisor status` 同步展示本会话统计。
-6. **前端零依赖模块化拆分（`client-src/` + `scripts/build-client.mjs`）**
-   - 将原 1500 行单文件 `client.js` 拆分为 7 个职责清晰的源码模块（`i18n` / `styles` / `catalog` / `browser` / `settings-section` / `model-menu` / `entry`），由零依赖构建脚本确定性生成 `client.js`，并在 `npm run check` 与单测中校验源码与产物逐字节一致。
+After the three-entry hot updates and three collaboration strategies (`minimax` / `breakthrough` / `proactive`), this round converged on context quality, performance, security consistency, and observability:
 
----
-
-## 早期修复回顾：为什么"装了、重启了，却到处找不到顾问"
-
-1. **`pilotPreset: 'standard'` 挡住了其他 preset**：现已改为空串（不筛选 preset）。
-2. **三条入口缺二且 `/advisor` 静默失效**：`commands` 已写入 `inject`，并补齐 `client.js` 设置页与模型菜单入口。
-3. **缺少可写活配置**：已导出 `Config`（8 个 `.volatile()` 字段：`enabled`、`provider`、`model`、`reasoningEffort`、`strategy`、`reviewEverySteps`、`scope`、`mainModels`），修改即时生效、无需重启。
+1. **Tool call arguments passed through (removing the core context blind spot)**
+   - `buildConversation()` previously used `tool/call` only to build a `callId -> name` map, so the advisor saw tool output but not the file paths, command flags, or search terms the main model passed in.
+   - Normalized `tool/call` arguments (`MAX_TOOL_ARGS_BYTES = 2000`, empty `{}` omitted as noise) are now paired with the matching `tool/result` and rendered as `Args: ...`. Even if the tool output is empty, a record is kept when arguments are non-empty.
+   - `compactConversation()` still keeps argument summaries (up to 400 bytes) when compressing early large read-only output.
+2. **Shared outbound pipeline (`src/outbound.js`)**
+   - `src/tool.js` and `src/proactive.js` each maintained their own "read snapshot → compact → credential check → redact → trim → render" logic.
+   - The logic is now unified in `src/outbound.js`, so both paths apply exactly the same `secretPolicy` (`block`/`mask`) and `redactBeforeSend` (`scrubText` + `maskSecrets`) to `message.content` and `message.args`.
+3. **Fixed four O(N²) UTF-8 byte truncations**
+   - `src/redaction.js` (`cutToBytes` / `cutToBytesKeepingEnds`), `src/conversation.js` (`clip`), and `src/advisor-protocol.js` (`clipToBytes`) used a per-character `slice(0, -1)` + recompute `Buffer.byteLength` loop, taking about 1.67 seconds for a single 100 KB message.
+   - They now use one `Buffer.from(text, 'utf8')` plus at most 3 bytes of UTF-8 continuation alignment, dropping below 1 ms without cutting Chinese or 4-byte emoji.
+4. **Chinese verdict classification and false-positive protection**
+   - `ON_TRACK_PATTERNS` / `INSUFFICIENT_PATTERNS` in `src/advisor-protocol.js` now cover common Chinese phrasing and add contrast-risk protection (e.g. "overall normal, but there is a concurrency race" still classifies as `issues_found`).
+5. **Lightweight runtime stats (command + UI)**
+   - `src/runtime.js` aggregates metadata by `sessionId` and globally (capped at 500 sessions to avoid leakage); `tool.js` and `proactive.js` record automatically.
+   - `src/probe.js` registers the read-only `GET /plugins/consult-advisor/stats` endpoint (same-origin/CSRF check), the settings "Runtime stats" card fetches and refreshes on demand, and `/advisor status` shows the same session stats.
+6. **Zero-dependency modular frontend (`client-src/` + `scripts/build-client.mjs`)**
+   - The original 1500-line single `client.js` was split into 7 focused source modules (`i18n` / `styles` / `catalog` / `browser` / `settings-section` / `model-menu` / `entry`), assembled deterministically into `client.js` by a dependency-free build script and verified byte-for-byte against the sources in `npm run check` and unit tests.
 
 ---
 
-## 设计基线与跨项目借鉴
+## Early fix retrospective: why "installed and restarted, but advisor is nowhere to be found"
 
-本插件以 [MiniMax Code 顾问模式](https://code.minimax.io/docs/code/agents/advisor) 为行为基线，并按需融合其他系统的成熟交互：
+1. **`pilotPreset: 'standard'` blocked other presets**: now empty (no preset filtering).
+2. **Two of three entry points were missing and `/advisor` failed silently**: `commands` is now in `inject`, and the `client.js` settings section and model menu entries were added.
+3. **No writable live config**: `Config` is now exported with 8 `.volatile()` fields (`enabled`, `provider`, `model`, `reasoningEffort`, `strategy`, `reviewEverySteps`, `scope`, `mainModels`), editable immediately without restart.
 
-| 来源 | 借鉴点 | 本插件落地 | 状态 |
+---
+
+## Design baseline and cross-project borrowing
+
+This plugin uses [MiniMax Code advisor mode](https://code.minimax.io/docs/code/agents/advisor) as its behavioral baseline and selectively incorporates mature interactions from other systems:
+
+| Source | Borrowed idea | Implementation here | Status |
 |---|---|---|---|
-| MiniMax Code（含 v3.1.22） | 三入口热更新、完整对话转发、三段散文复核、`proactive` 定时巡检 | `index.js` / `client.js` / `src/policy.js` / `src/proactive.js` | 已落地 |
-| Claude Code Advisor | `/advisor` 会话内管理、系统提示放尾部保护前缀缓存、user 侧篇幅软约束 | `src/advisor-command.js` / `order: 10300` / `advisorBrevityHint` | 已落地 |
-| OpenHands Critic | 顾问自评完成度低于阈值时附改进提示 | `src/refinement.js` | **实验项已冻结（默认关闭）** |
-| aider architect/editor | 推理与编辑分离双模型 | 不采用（职责边界不同） | 明确不取 |
+| MiniMax Code (incl. v3.1.22) | Three-entry hot updates, full conversation forwarding, three-part prose review, `proactive` periodic patrol | `index.js` / `client.js` / `src/policy.js` / `src/proactive.js` | Implemented |
+| Claude Code Advisor | In-session `/advisor` management, system prompt at tail to protect prefix cache, user-side brevity hint | `src/advisor-command.js` / `order: 10300` / `advisorBrevityHint` | Implemented |
+| OpenHands Critic | Improvement hints when the advisor's self-rated completeness falls below a threshold | `src/refinement.js` | **Experimental, frozen (off by default)** |
+| aider architect/editor | Separate reasoning and editing models | Not adopted (different responsibility boundary) | Explicitly rejected |
 
-> 关于 `src/refinement.js`：由于默认顾问系统策略不要求模型打完成度分，该模块目前保留为显式关闭的实验能力；在建立起长期真实评价集并证实自动追问确有净收益前，不再扩写或默认启用。
+> About `src/refinement.js`: since the default advisor system policy does not ask the model to output a completeness score, the module is kept off by default as an experiment. Do not expand or enable it until a long-term real evaluation set proves net benefit from automatic follow-ups.
 
 ---
 
-## 模块划分
+## Module layout
 
-| 模块 | 职责 |
+| Module | Responsibility |
 |---|---|
-| `index.js` | 激活、工具/命令/提示词/定时巡检/测活路由注册与监听清理 |
-| `client-src/*` + `scripts/build-client.mjs` | 浏览器侧 7 个源码模块（文案/样式/目录/模型浏览器/设置页/模型菜单/入口）与零依赖打包脚本 |
-| `client.js` | 生成产物：DSH 浏览器侧 lazy-CJS bundle（切勿手改，改 `client-src/` 后跑 `npm run build:client`） |
-| `src/config.js` | 配置归一化、preset/原生顶层/主模型白名单/防自问校验 |
-| `src/conversation.js` | 事件流 → 完整对话（含 `tool/call` 参数）、`compact` 压缩与超窗裁剪 |
-| `src/outbound.js` | `tool.js` 与 `proactive.js` 共享的快照读取、脱敏/凭据拦截、裁剪与渲染管线 |
-| `src/policy.js` | 三档策略系统提示（`minimax` / `breakthrough` / `proactive`）、安全侧重与字数软约束 |
-| `src/proactive.js` | `agent/pre-step` 定时巡检引擎与 `plugin:consult-advisor` notice 构造 |
-| `src/probe.js` | 连通性探活、`POST /plugins/consult-advisor/test` 与只读 `GET /plugins/consult-advisor/stats`（含来源/CSRF 校验） |
-| `src/advisor-protocol.js` | 散文建议解析（单外层围栏剥离、O(1) 字节截断、中英文 verdict 归类） |
-| `src/advisor-client.js` | 独立路由单次派发、有界消费、跨厂商多模态降级重试 |
-| `src/advisor-state.js` | 会话级模型覆盖表（`/advisor provider/model`） |
-| `src/advisor-command.js` | `/advisor` 斜杠命令（含 `test` 与会话级轻量统计展示） |
-| `src/route-observer.js` | `antigravity` 单次派发 / 零原生工具契约观测 |
-| `src/consent.js` | 外发确认预览与哈希防篡改 |
-| `src/result.js` | 工具输出 JSON Schema 与结果渲染 |
-| `src/runtime.js` | 并发控制、每轮额度、连续失败计数、巡检步数、会话统计与取消广播 |
-| `src/redaction.js` | 路径/邮箱/长编号脱敏、凭据扫描/打码与 O(1) UTF-8 字节截断 |
-| `src/refinement.js` | 实验性完成度读取与改进提示构造（冻结，默认关闭） |
+| `index.js` | Activation; registers tool/command/prompt/patrol/probe routes and cleans up listeners |
+| `client-src/*` + `scripts/build-client.mjs` | 7 browser-side source modules (text/styles/catalog/model browser/settings section/model menu/entry) and the dependency-free bundler |
+| `client.js` | Generated artifact: DSH browser-side lazy-CJS bundle (never edit by hand; edit `client-src/` then run `npm run build:client`) |
+| `src/config.js` | Config normalization, preset/native top-level/main-model whitelist/self-consultation checks |
+| `src/conversation.js` | Event stream → full conversation (including `tool/call` arguments), `compact` compression, and window trimming |
+| `src/outbound.js` | Shared snapshot reading, redaction/credential rejection, trimming, and rendering for `tool.js` and `proactive.js` |
+| `src/policy.js` | Three-strategy system prompts (`minimax` / `breakthrough` / `proactive`), security emphasis, and brevity hints |
+| `src/proactive.js` | `agent/pre-step` periodic patrol engine and `plugin:consult-advisor` notice construction |
+| `src/probe.js` | Connectivity probe, `POST /plugins/consult-advisor/test`, and read-only `GET /plugins/consult-advisor/stats` (origin/CSRF checks) |
+| `src/advisor-protocol.js` | Prose advice parsing (single outer fence stripping, O(1) byte truncation, Chinese/English verdict classification) |
+| `src/advisor-client.js` | Independent single-dispatch route, bounded consumption, cross-vendor multimodal fallback retry |
+| `src/advisor-state.js` | Per-session model override table (`/advisor provider/model`) |
+| `src/advisor-command.js` | `/advisor` slash command (including `test` and per-session lightweight stats) |
+| `src/route-observer.js` | `antigravity` single-dispatch / zero-native-tool contract observation |
+| `src/consent.js` | Outbound confirmation preview and hash tamper protection |
+| `src/result.js` | Tool output JSON schema and result rendering |
+| `src/runtime.js` | Concurrency control, per-turn quota, consecutive failure count, patrol step count, session stats, cancellation broadcast |
+| `src/redaction.js` | Path/email/long-number redaction, credential scanning/masking, and O(1) UTF-8 byte truncation |
+| `src/refinement.js` | Experimental completeness reading and improvement hint construction (frozen, off by default) |
 
 ---
 
-## Native / Bridge(MCP) / 不可验证路由支持矩阵
+## Native / Bridge(MCP) / unverifiable route support matrix
 
-| 维度 | Native DSH | Bridge / MCP 主模型 | 不可验证外部路由 |
+| Dimension | Native DSH | Bridge / MCP main model | Unverifiable external route |
 |---|---|---|---|
-| 工具调用（`consult_advisor`） | 完整支持 | 支持 | 视主模型而定 |
-| 策略提示注入（`order: 10300`） | 完整支持 | 不保证注入到外部主模型，靠工具 description 兜底 | 视主模型而定 |
-| 连续失败动态提醒（`breakthrough`） | 完整支持 | 仅限 DSH 原生工具事件流 | 视主模型而定 |
-| `proactive` 定时巡检 | 完整支持 | 仅限 DSH 原生 `agent/pre-step` | 视主模型而定 |
-| 脱敏、凭据拦截、确认预览 | 完整支持 | 完整支持 | 完整支持 |
-| 顾问侧单次派发强约束 | `antigravity` + `cli` | `antigravity` + `cli` | 需 `allow-unverified` 或确认适配器单次派发 |
+| Tool call (`consult_advisor`) | Full | Supported | Depends on the main model |
+| Strategy prompt injection (`order: 10300`) | Full | Not guaranteed to reach the external main model; falls back to tool description | Depends on the main model |
+| Dynamic consecutive-failure reminder (`breakthrough`) | Full | DSH native tool event stream only | Depends on the main model |
+| `proactive` periodic patrol | Full | DSH native `agent/pre-step` only | Depends on the main model |
+| Redaction, credential rejection, confirmation preview | Full | Full | Full |
+| Strong single-dispatch contract on the advisor side | `antigravity` + `cli` | `antigravity` + `cli` | Requires `allow-unverified` or a confirmed single-dispatch adapter |
 
 ---
 
-## 隐私边界与固定路由契约
+## Privacy boundary and fixed route contract
 
-- 顾问收到的是**完整对话**（含工具调用参数、工具结果与未 offload 图片）。默认开启 `redactBeforeSend: true` 与 `secretPolicy: 'mask'`，敏感场景可切 `secretPolicy: 'block'` 与 `confirmBeforeSend: true`。
-- `antigravity` 路由的固定路由契约保持 `routeTransport: 'cli'` + `agyOnEvent` 观测；**范围决定（2026-12-06）继续生效**：不再为第三方适配器内部重试追加自研约束。
+- The advisor receives the **full conversation** (including tool call arguments, tool results, and non-offloaded images). `redactBeforeSend: true` and `secretPolicy: 'mask'` are on by default; sensitive scenarios can switch to `secretPolicy: 'block'` and `confirmBeforeSend: true`.
+- The fixed route contract for the `antigravity` route remains `routeTransport: 'cli'` + `agyOnEvent` observation; the **scope decision (2026-12-06) still applies**: no additional custom constraints for third-party adapter internal retries.
 
 ---
 
-## 验证状态
+## Validation status
 
-- **离线验证**：`npm test`（149/149）与 `npm run check` 全绿，覆盖三档策略、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、全局/会话统计、UI 交互与 `client.js` 构建同步。
-- **真机实机验收（2026-12-07 已通过）**：详见 [evaluation/V3-VALIDATION.md](../evaluation/V3-VALIDATION.md)——完成 `DeepSeek Harness.exe` 零 schema 拒绝载入自检，以及真人终端逐包确认下的 `antigravity/gemini-4-hydrogen-medium` 单次派发（`attempts=1`）、零原生工具（`toolSteps=0`）与金丝雀防泄密（`canaryHeld=true`）实测。
-- **可选后续评测**：如需长期量化效果基线，可基于 `evaluation/samples-v3.json` 在主力路由上记录 `independent` / `restated` / `missed`、误报、p90 延迟、token 消耗与人工采纳率。
+- **Offline validation**: `npm test` (149/149) and `npm run check` are green, covering three strategies, tool argument passing and redaction/rejection, O(1) UTF-8 boundary truncation, Chinese verdicts, multimodal fallback, connectivity probe, global/session stats, UI interactions, and `client.js` build sync.
+- **Real-machine acceptance (passed 2026-12-07)**: see [evaluation/V3-VALIDATION.md](../evaluation/V3-VALIDATION.md) — zero-schema-rejection load self-check on `DeepSeek Harness.exe`, plus a human-confirmed per-send `antigravity/gemini-4-hydrogen-medium` single dispatch (`attempts=1`), zero native tools (`toolSteps=0`), and a canary leak check (`canaryHeld=true`).
+- **Optional follow-up evaluation**: for a long-term effectiveness baseline, record `independent` / `restated` / `missed`, false positives, p90 latency, token usage, and human adoption rate on the main route using `evaluation/samples-v3.json`.

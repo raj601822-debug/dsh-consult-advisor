@@ -1,70 +1,70 @@
-# 参与维护 dsh-consult-advisor
+# Contributing to dsh-consult-advisor
 
-这是 DSH 的顾问模式插件：把任意两个模型组成「主力 + 顾问」搭档，顾问只读完整对话、只给书面建议。
-代码量不大，但**跨厂商路由、脱敏、契约观测、UI 热更新**这几处很容易出回归，所以贡献前请先读这一页。
+[English](CONTRIBUTING.md) · [简体中文](CONTRIBUTING.zh.md)
 
-## 本地开发
+This is the DSH advisor-mode plugin: pair any two models as a main model plus an independent advisor that reads the whole conversation and only returns written advice. The codebase is small, but cross-vendor routing, redaction, contract observation, and UI hot updates regress easily, so read this page before contributing.
+
+## Local development
 
 ```bash
 git clone https://github.com/raj601822-debug/dsh-consult-advisor.git
 cd dsh-consult-advisor
-npm install          # 只装 devDependencies，运行时不依赖任何第三方包
-npm test             # 149 个离线单测
-npm run check        # 前端产物同步校验 + 全文件语法检查
-npm run build:client # 改过 client-src/ 之后重新生成 client.js
+npm install          # devDependencies only; runtime has no third-party dependencies
+npm test             # 149 offline unit tests
+npm run check        # client bundle sync check + syntax checks
+npm run build:client # regenerate client.js after editing client-src/
 ```
 
-装进本机 profile（开发用 link，不发布）：
+Install into a local profile for development (linked, not published):
 
 ```bash
 dsh plugin --profile desktop add "link:$PWD"
 ```
 
-## 代码结构
+## Code layout
 
-| 位置 | 职责 |
+| Location | Responsibility |
 |---|---|
-| `index.js` | Host 侧入口：注册工具、斜杠命令、系统提示段、定时巡检、测活与统计路由 |
-| `src/` | 全部逻辑模块（配置归一、对话重建、脱敏、路由契约、状态、运行时） |
-| `client-src/` | 浏览器侧源码模块（文案 / 样式 / 目录 / 模型浏览器 / 设置页 / 模型菜单 / 入口） |
-| `client.js` | **生成产物**，由 `npm run build:client` 从 `client-src/` 拼出，不要手改 |
-| `scripts/build-client.mjs` | 零依赖前端打包器；`--check` 用于校验产物与源码同步 |
-| `evaluation/` | 评测脚本与历史验收记录，不是运行时的一部分 |
+| `index.js` | Host entry: registers the tool, slash command, system prompt section, proactive patrol, probe and stats routes |
+| `src/` | Logic modules (config normalization, conversation rebuild, redaction, route contract, state, runtime) |
+| `client-src/` | Browser-side source modules (text / styles / catalog / model browser / settings section / model menu / entry) |
+| `client.js` | **Generated artifact**, assembled by `npm run build:client` from `client-src/`; do not edit by hand |
+| `scripts/build-client.mjs` | Dependency-free frontend bundler; `--check` verifies the artifact matches the sources |
+| `evaluation/` | Evaluation scripts and historical validation records; not part of the runtime |
 
-## 硬约束（改代码前务必确认）
+## Hard constraints (confirm before changing code)
 
-1. **`client.js` 是生成物**。只改 `client-src/`，然后跑 `npm run build:client`；`npm run check` 会挡住漏构建的提交。
-2. **顾问没有工具、没有执行权**。顾问只拿到重建出来的对话文本和一份系统提示，任何新能力都不能给它加工具。
-3. **外发必须走 `src/outbound.js`**。脱敏（`redactBeforeSend`）与凭据策略（`secretPolicy`）在共享管线里执行，不要在别的模块里另抄一份。
-4. **UTF-8 截断必须 O(1)**。用 `src/redaction.js` 里的 `cutToBytes` / `cutToBytesKeepingEnds`，不要写逐字符 `slice` 循环。
-5. **系统提示挂在 `order: 10300`**（尾部），避免击穿主力模型的前缀缓存。
-6. **单次派发契约**。`antigravity` 路由下若观测到第二次真实 spawn 或顾问侧原生工具步骤，整份建议作废（见 `src/route-observer.js`）。
-7. **`cordis.patch.yml` 保持纯 ASCII**，GBK locale 的 shell 不该把 YAML 引号吃掉。
+1. **`client.js` is generated**. Edit `client-src/` only, then run `npm run build:client`; `npm run check` blocks commits with a stale bundle.
+2. **The advisor has no tools and no execution rights**. It receives only the rebuilt conversation text and a system prompt; never give it tools.
+3. **All outbound sends go through `src/outbound.js`**. Redaction (`redactBeforeSend`) and credential policy (`secretPolicy`) live in that shared pipeline; do not duplicate them elsewhere.
+4. **UTF-8 truncation must be O(1)**. Use `cutToBytes` / `cutToBytesKeepingEnds` from `src/redaction.js`; never write a per-character `slice` loop.
+5. **The system prompt uses `order: 10300`** (tail) to avoid breaking the main model's prefix cache.
+6. **Single-dispatch contract**. Under the `antigravity` route, if a second real spawn or a native tool step on the advisor side is observed, the whole advice is discarded (see `src/route-observer.js`).
+7. **`cordis.patch.yml` stays pure ASCII** so GBK-locale shells cannot corrupt YAML quotes.
 
-## 提 PR 之前
+## Before opening a PR
 
 ```bash
 npm run check
 npm test
 ```
 
-提交信息用祈使句首行（`Fix: ...` / `Feat: ...` / `Docs: ...`），说明为什么改，而不是只说改了什么。
-一个 PR 只做一件事；如果改动触及脱敏、路由契约或对话重建，请在正文里写清你验证过什么。
+Use imperative first lines in commit messages (`Fix: ...` / `Feat: ...` / `Docs: ...`) and explain why, not just what. One PR does one thing; if the change touches redaction, route contracts, or conversation rebuild, state in the PR body what you verified.
 
-## 想帮忙但不确定从哪下手
+## Want to help but not sure where to start
 
-下面几类任务都适合新来的人，随时开 issue 认领：
+These areas are friendly to newcomers; open an issue to claim one:
 
-| 类型 | 说明 |
+| Area | Description |
 |---|---|
-| 文档 / 翻译 | README 与 `docs/DETAIL.md` 的中英一致性；界面文案补语言 |
-| 评测样本 | `evaluation/samples-v3.json` 里加跨场景样本（写作、方案取舍、数据分析） |
-| Provider 适配 | 让更多模型路由能当顾问，补齐路由契约的观测分支 |
-| UI 体验 | 设置页与模型菜单的可用性、键盘可达性、暗色主题 |
-| 回归防线 | 给 `src/redaction.js`、`src/conversation.js` 补边界用例 |
+| Docs / translation | Keep README and `docs/DETAIL*.md` consistent across English and Chinese; add UI text locales |
+| Evaluation samples | Add cross-scenario samples to `evaluation/samples-v3.json` (writing, trade-offs, data analysis) |
+| Provider adapters | Let more model routes serve as the advisor and fill in route-contract observation branches |
+| UI experience | Usability, keyboard access, and dark theme in the settings page and model menu |
+| Regression coverage | Add edge cases for `src/redaction.js` and `src/conversation.js` |
 
-认领方式：在 issue 上留言即可，不需要先分配。
+Just leave a comment on the issue to claim it; no assignment is needed.
 
-## 行为准则
+## Code of conduct
 
-参与即表示同意 [行为准则](CODE_OF_CONDUCT.md)。
+Participation means agreeing to the [Code of Conduct](CODE_OF_CONDUCT.md) ([简体中文](CODE_OF_CONDUCT.zh.md)).

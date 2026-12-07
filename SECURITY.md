@@ -1,35 +1,35 @@
-# 安全策略
+# Security policy
 
-## 支持的版本
+[English](SECURITY.md) · [简体中文](SECURITY.zh.md)
 
-| 版本 | 修复 |
+## Supported versions
+
+| Version | Supported |
 |---|---|
 | 0.4.x | ✅ |
 | < 0.4 | ❌ |
 
-## 报告漏洞
+## Reporting a vulnerability
 
-请**不要**用公开 issue 报告安全问题。改用 GitHub 的私密漏洞报告：
-仓库页面的 **Security** → **Report a vulnerability**，或直接联系维护者 `raj601822-debug`。
+Do **not** report security issues in a public issue. Use GitHub's private vulnerability report: **Security** → **Report a vulnerability** on the repository page, or contact the maintainer `raj601822-debug` directly.
 
-请尽量提供：
+Please include when possible:
 
-- 受影响的版本与你的 DSH 版本；
-- 复现步骤或最小配置片段；
-- 潜在影响（是否会把不该外发的内容发给顾问模型）。
+- the affected version and your DSH version;
+- reproduction steps or a minimal config snippet;
+- the potential impact (whether content that should stay local could be sent to the advisor model).
 
-我们会在收到报告后尽快确认，并在修复发布后公开致谢（除非你希望匿名）。
+We will confirm receipt as soon as possible and credit the reporter after a fix is released, unless you prefer to remain anonymous.
 
-## 这个插件特有的安全边界
+## Plugin-specific security boundary
 
-本插件会把**对话内容**发给一个你配置的第二个模型（顾问模型）。请把它当作一次对外的数据传输来配置：
+This plugin sends **conversation content** to a second model you configure (the advisor model). Treat it as an outbound data transfer when configuring:
 
-| 机制 | 默认值 | 作用 |
+| Mechanism | Default | Effect |
 |---|---|---|
-| `redactBeforeSend` | `true` | 发送前脱敏路径、邮箱与长编号 |
-| `secretPolicy` | `mask` | 命中高置信凭据时打码；改成 `block` 则整次拦截 |
-| `confirmBeforeSend` | `false` | 改成 `true` 后每次外发前都要你确认预览 |
-| `maxConversationBytes` | `120000` | 单次外发的字节上限 |
+| `redactBeforeSend` | `true` | Redact paths, emails, and long numbers before sending |
+| `secretPolicy` | `mask` | Mask high-confidence credentials; `block` rejects the whole send |
+| `confirmBeforeSend` | `false` | When `true`, every send requires your confirmation preview |
+| `maxConversationBytes` | `120000` | Maximum bytes per outbound request |
 
-顾问模型**没有工具、没有读取权、没有执行权**，只返回文字建议；但它仍然是一个外部模型服务，会看到（脱敏后的）对话正文。
-跨厂商使用时尤其要注意：请按你对该模型服务的数据政策的信任程度来选择 `secretPolicy` 与 `confirmBeforeSend`。
+The advisor model has **no tools, no read access, and no execution rights**; it only returns text advice. It is still an external model service and will see the (redacted) conversation body. For cross-vendor use, choose `secretPolicy` and `confirmBeforeSend` according to how much you trust that provider's data policy.

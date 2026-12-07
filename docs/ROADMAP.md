@@ -1,34 +1,36 @@
-# 路线图
+# Roadmap
 
-这个插件的方向：**让任何模型组合都能拥有一位独立顾问**，并且这条链路安全、可控、可被社区接手。
+[English](ROADMAP.md) · [简体中文](ROADMAP.zh.md)
 
-## 已在做的
+The direction of this plugin: **give any model combination an independent advisor**, with a safe, controllable, community-maintainable chain.
 
-- 三条入口（设置页 / 模型菜单 / `/advisor`）写同一份活配置，改完立即生效。
-- 三档协作模式：节点把关、疑难会诊、定时巡检。
-- 完整对话 + 工具调用参数外发，统一脱敏与凭据策略。
-- 单次派发契约：观测到第二次真实 spawn 或顾问侧原生工具步骤就作废整份建议。
-- 跨厂商多模态降级、连通性测活、轻量运行统计。
-- 零依赖模块化前端 + 149 个离线单测。
+## Already in progress
 
-## 接下来（按优先级）
+- Three entry points (settings page / model menu / `/advisor`) write one live config and take effect immediately.
+- Three collaboration strategies: checkpoint review, hard-case consultation, periodic patrol.
+- Full conversation plus tool arguments are sent out through unified redaction and credential policy.
+- Single-dispatch contract: observing a second real spawn or a native tool step on the advisor side discards the whole advice.
+- Cross-vendor multimodal fallback, connectivity probe, and lightweight runtime stats.
+- Zero-dependency modular frontend and 149 offline unit tests.
 
-| 优先级 | 事项 | 说明 |
+## Next, by priority
+
+| Priority | Item | Notes |
 |---|---|---|
-| 高 | 更多 Provider 适配 | 让更多模型路由能稳定当顾问，尤其是那些默认带工具的路由 |
-| 高 | 顾问效果基线 | 用 `evaluation/samples-v3.json` 建一套长期指标：独立发现率、复述率、漏报率、p90 延迟、人工采纳率 |
-| 中 | 顾问侧的会话内追问 | 让顾问能就某一点要求主模型补充上下文（仍不给工具） |
-| 中 | 策略编排 | 允许一个会话里混用多档策略（例如前半程节点把关、后半程疑难会诊） |
-| 中 | 更多语言 | 界面文案与文档的英文完善；补日语、德语等 locale |
-| 低 | 团队模式 | 一个会话挂多个顾问（不同厂商），主模型自行取舍 |
-| 低 | 本地模型顾问 | 支持纯本地部署的模型作为顾问（隐私敏感场景） |
+| High | More provider adapters | Let more model routes serve reliably as the advisor, especially routes that enable tools by default |
+| High | Advisor effectiveness baseline | Build long-term metrics from `evaluation/samples-v3.json`: independent finding rate, restatement rate, miss rate, p90 latency, human adoption rate |
+| Medium | In-session follow-up from the advisor | Let the advisor ask the main model for more context on one point (still no tools) |
+| Medium | Strategy orchestration | Mix strategies within a session (e.g. checkpoint review early, hard-case consultation later) |
+| Medium | More languages | Complete English UI text and docs; add Japanese, German and other locales |
+| Low | Team mode | Attach multiple advisors (different vendors) to one session and let the main model choose |
+| Low | Local-model advisor | Support purely local models as the advisor for privacy-sensitive scenarios |
 
-## 明确不做
+## Explicitly out of scope
 
-- **不给顾问加工具。** 顾问只出文字建议；一旦它能动手，「独立复核」就变成了「另一个执行者」，本插件的意义就没了。
-- **不做静默上传。** 顾问对话一律走已有的脱敏管线，且始终可关。
-- **不做自动迭代改进**（`src/refinement.js` 的实验能力保持冻结默认关闭）。在有真实评价集证明净收益之前不扩写。
+- **Never give the advisor tools.** It only returns text advice; once it can act, "independent review" becomes "another executor" and the plugin loses its purpose.
+- **No silent uploads.** Advisor conversations always go through the existing redaction pipeline and can be turned off at any time.
+- **No automatic iterative improvement** (the experimental capability in `src/refinement.js` stays frozen and off by default). Do not expand it until a real evaluation set proves net benefit.
 
-## 怎么参与
+## How to participate
 
-看 [CONTRIBUTING.md](../CONTRIBUTING.md) 的「想帮忙但不确定从哪下手」。上表里任何一项都可以拆成小 issue 认领。
+See "Want to help but not sure where to start" in [CONTRIBUTING.md](../CONTRIBUTING.md). Any item in the table above can be split into small issues to claim.
