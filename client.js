@@ -69,6 +69,7 @@ window.__ModuleLoader__.load({
         statsCalls: '调用次数',
         statsAvgLatency: '平均耗时',
         statsTokens: '累计 Token',
+        statsMainTokens: '主模型 Token',
         statsLast: '最近状态',
         statsOkLabel: '成功',
         statsFailLabel: '失败',
@@ -154,6 +155,7 @@ window.__ModuleLoader__.load({
         statsCalls: 'Calls',
         statsAvgLatency: 'Avg latency',
         statsTokens: 'Tokens',
+        statsMainTokens: 'Main-model tokens',
         statsLast: 'Last call',
         statsOkLabel: 'ok',
         statsFailLabel: 'failed',
@@ -794,6 +796,15 @@ window.__ModuleLoader__.load({
         if (g.lastRoute) lastSubParts.push(g.lastRoute)
         if (typeof g.lastDurationMs === 'number') lastSubParts.push(formatDurationMs(g.lastDurationMs))
 
+        // 主模型侧（按 token 计费）与顾问侧（订阅配额）单位不同，分开显示。
+        var mainValue = g.hasMainUsage ? String(g.mainTotalTokens || 0) : '—'
+        var mainSubParts = []
+        if (g.hasMainUsage) {
+          mainSubParts.push('in ' + (g.mainBilledInputTokens || 0))
+          mainSubParts.push('out ' + (g.mainOutputTokens || 0))
+          if ((g.mainCacheReadTokens || 0) > 0) mainSubParts.push('cache ' + g.mainCacheReadTokens)
+        }
+
         return h('div', { className: 'ca-statsGrid', 'data-stats-status': 'ready' },
           h('div', { className: 'ca-statTile' },
             h('div', { className: 'ca-statLabel' }, t.statsCalls),
@@ -807,6 +818,10 @@ window.__ModuleLoader__.load({
             h('div', { className: 'ca-statLabel' }, t.statsTokens),
             h('div', { className: 'ca-statValue' }, tokenValue),
             tokenSub ? h('div', { className: 'ca-statSub' }, tokenSub) : null),
+          h('div', { className: 'ca-statTile' },
+            h('div', { className: 'ca-statLabel' }, t.statsMainTokens),
+            h('div', { className: 'ca-statValue' }, mainValue),
+            mainSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, mainSubParts.join(' · ')) : null),
           h('div', { className: 'ca-statTile' },
             h('div', { className: 'ca-statLabel' }, t.statsLast),
             h('div', { className: 'ca-statValue' }, lastParts.join(' · ')),

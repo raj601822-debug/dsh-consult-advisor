@@ -405,4 +405,48 @@ test('focus 含 sha256 摘要不被误判为凭据；max-tokens 有正文时保�
   assert.equal(result.status, 'ok')
   assert.equal(result.truncated, true)
   assert.equal(result.advice, ADVICE)
+
+test('主模型侧 token 用量：咨询前后读宿主投影取增量，进结果与统计', async () => {
+  // 宿主的 sessionProjections.tokenUsage 是累计值；插件取咨询前后的差值。
+  let cumulative = { uncachedInputTokens: 1000, outputTokens: 100, cacheReadTokens: 5000, cacheWriteTokens: 0 }
+  const ctx = makeCtx({})
+  ctx.get = (key) => (key === 'sessionProjections'
+    ? { snapshot: () => ({ values: { tokenUsage: { ...cumulative } } }) }
+    : undefined)
+  ctx.llm.prepareCall = async config => ({
+    config: { ...config },
+    async *stream() {
+      // 咨询期间主模型又跑了一轮（投影累计值上升）。
+      cumulative = { uncachedInputTokens: 1500, outputTokens: 180, cacheReadTokens: 5000, cacheWriteTokens: 0 }
+      yield { type: 'text-delta', index: 0, text: ADVICE }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  const runtime = createRuntime()
+  const result = await createTool(ctx, { ...CONFIG, confirmBeforeSend: false }, runtime)
+    .execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.deepEqual(result.mainUsage, {
+    uncachedInputTokens: 500,
+    outputTokens: 80,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    billedInputTokens: 500,
+    totalTokens: 580,
+  })
+  const stat = runtime.globalStats()
+  assert.equal(stat.hasMainUsage, true)
+  assert.equal(stat.mainTotalTokens, 580)
+  assert.equal(stat.mainBilledInputTokens, 500)
+  assert.equal(stat.mainOutputTokens, 80)
+})
+
+test('宿主没有 token 投影时不产生 mainUsage 字段（缺数据不等于零）', async () => {
+  const ctx = makeCtx({})
+  const result = await createTool(ctx, { ...CONFIG, confirmBeforeSend: false }, createRuntime())
+    .execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.equal(result.mainUsage, undefined)
+  assert.equal(Object.prototype.hasOwnProperty.call(result, 'mainUsage'), false)
+})
 })

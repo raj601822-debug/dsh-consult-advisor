@@ -57,6 +57,8 @@ export function buildResult(status, extra = {}) {
   if (typeof extra.route === 'string' && extra.route.length > 0) result.route = extra.route
   if (typeof extra.durationMs === 'number') result.durationMs = extra.durationMs
   if (extra.usage !== undefined) result.usage = extra.usage
+  // 主模型侧用量（咨询期间的增量）：与顾问侧 usage 分开，单位不同不能相加。
+  if (extra.mainUsage !== undefined) result.mainUsage = extra.mainUsage
   return result
 }
 
@@ -85,6 +87,19 @@ export const OUTPUT_SCHEMA = {
         reasoningTokens: { type: 'number' },
         cacheReadTokens: { type: 'number' },
         cacheWriteTokens: { type: 'number' },
+      },
+    },
+    mainUsage: {
+      type: 'object',
+      additionalProperties: false,
+      description: '主模型在本次咨询期间额外消耗的 token（宿主 sessionProjections.tokenUsage 投影的增量）。',
+      properties: {
+        uncachedInputTokens: { type: 'number' },
+        outputTokens: { type: 'number' },
+        cacheReadTokens: { type: 'number' },
+        cacheWriteTokens: { type: 'number' },
+        billedInputTokens: { type: 'number' },
+        totalTokens: { type: 'number' },
       },
     },
   },

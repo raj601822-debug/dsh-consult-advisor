@@ -84,6 +84,15 @@ export function createRuntime() {
     lastStatus: '',
     lastVerdict: undefined,
     lastDurationMs: undefined,
+    // 主模型侧（metered）用量：与顾问侧（订阅配额）分开记账，单位不同不能相加。
+    mainCalls: 0,
+    mainBilledInputTokens: 0,
+    mainOutputTokens: 0,
+    mainCacheReadTokens: 0,
+    mainCacheWriteTokens: 0,
+    mainTotalTokens: 0,
+    mainCredits: 0,
+    hasMainUsage: false,
   })
   const applyStatEntry = (stat, entry) => {
     stat.totalCalls += 1
@@ -108,6 +117,20 @@ export function createRuntime() {
     if (typeof entry.route === 'string' && entry.route.length > 0) stat.lastRoute = entry.route
     if (typeof entry.status === 'string') stat.lastStatus = entry.status
     stat.lastVerdict = entry.status === 'ok' ? entry.verdict : undefined
+    // 主模型侧用量：与顾问侧分开累加（单位不同：主模型按 token 计费，
+    // 顾问走订阅配额桶）。缺失时保留 hasMainUsage=false，绝不用 0 冒充。
+    if (entry.mainUsage && typeof entry.mainUsage === 'object') {
+      stat.mainCalls += 1
+      stat.mainBilledInputTokens += entry.mainUsage.billedInputTokens ?? 0
+      stat.mainOutputTokens += entry.mainUsage.outputTokens ?? 0
+      stat.mainCacheReadTokens += entry.mainUsage.cacheReadTokens ?? 0
+      stat.mainCacheWriteTokens += entry.mainUsage.cacheWriteTokens ?? 0
+      stat.mainTotalTokens += entry.mainUsage.totalTokens ?? 0
+      if (typeof entry.mainCredits === 'number' && Number.isFinite(entry.mainCredits)) {
+        stat.mainCredits += entry.mainCredits
+      }
+      stat.hasMainUsage = true
+    }
   }
   let globalStat = emptyStats()
   const runtime = {
