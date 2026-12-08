@@ -5,6 +5,7 @@
  */
 
 import { MainUsageFolder } from './main-usage.js'
+import { createSessionStuckTracker } from './stuck-detector.js'
 
 /**
  * 阶段超时的标记错误。用它把"超时"和"被取消"区分开。
@@ -62,9 +63,11 @@ export function makePhaseSignal(sources, ms, phase = 'request') {
 
 /**
  * 创建运行时状态。
+ * @param {{now?: () => number}} [options] 可选运行时依赖（测试可注入假时钟）。
  * @returns {object} 运行时。
  */
-export function createRuntime() {
+export function createRuntime(options = {}) {
+  const now = typeof options.now === 'function' ? options.now : () => Date.now()
   const watches = new Map()
   const activeRequests = new Set()
   // 按会话累计跨轮事件（Fallback 路径，当 sessionQuery 不可用时保证完整对话不断档）。
@@ -152,38 +155,20 @@ export function createRuntime() {
           events: [],
           overflow: false,
           turn: undefined,
-          consecutiveFailures: 0,
           stepsSinceProactive: 0,
           proactiveReviews: 0,
-          callNames: new Map(),
+          stuck: createSessionStuckTracker({ now }),
         }
         sessionLogs.set(session, current)
       }
       if (event.type === 'turn/start' && event.data?.turn !== undefined) {
         current.turn = event.data.turn
-        current.consecutiveFailures = 0
       } else if (event.type === 'step/end') {
         current.stepsSinceProactive += 1
-      } else if (event.type === 'user/message' && event.data?.source?.kind === 'user') {
-        current.consecutiveFailures = 0
-      } else if (event.type === 'tool/call' && typeof event.data?.callId === 'string') {
-        current.callNames.set(event.data.callId, event.data.name)
-        if (event.data.name === 'consult_advisor') {
-          current.consecutiveFailures = 0
-          current.stepsSinceProactive = 0
-        }
-      } else if (event.type === 'tool/result') {
-        const message = event.data?.message
-        const callId = message?.source?.callId
-        const toolName = typeof callId === 'string' ? current.callNames.get(callId) : undefined
-        if (toolName === 'consult_advisor') {
-          current.consecutiveFailures = 0
-        } else if (message?.isError === true) {
-          current.consecutiveFailures += 1
-        } else if (message?.source?.kind === 'tool') {
-          current.consecutiveFailures = 0
-        }
+      } else if (event.type === 'tool/call' && event.data?.name === 'consult_advisor') {
+        current.stepsSinceProactive = 0
       }
+      current.stuck.observeEvent(event)
       current.events.push(event)
       if (Number.isSafeInteger(maxEvents) && maxEvents > 0 && current.events.length > maxEvents) {
         current.overflow = true
@@ -216,7 +201,18 @@ export function createRuntime() {
      */
     consecutiveFailuresOf(session) {
       const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
-      return current?.consecutiveFailures ?? 0
+      return current?.stuck.consecutiveFailures() ?? 0
+    },
+
+    /**
+     * 评估该会话当前的多信号「卡住」状态（无信号命中时返回 null）。
+     * @param {object} session 会话对象。
+     * @param {object} [config] 归一化配置（阈值）。
+     * @returns {object|null} 卡住状态快照。
+     */
+    stuckStateOf(session, config) {
+      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
+      return current?.stuck.evaluate(config) ?? null
     },
 
     /**
@@ -242,10 +238,9 @@ export function createRuntime() {
           events: [],
           overflow: false,
           turn: undefined,
-          consecutiveFailures: 0,
           stepsSinceProactive: 0,
           proactiveReviews: 0,
-          callNames: new Map(),
+          stuck: createSessionStuckTracker({ now }),
         }
         sessionLogs.set(session, current)
       }

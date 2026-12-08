@@ -91,12 +91,44 @@ export function advisorBrevityHint(maxOutputTokens = 768, mode = 'review') {
 }
 
 /**
- * 连续工具失败时的动态提醒（仅在难题突破模式下经 PromptContext 注入，不击穿系统提示前缀缓存）。
+ * 多信号「卡住」时的动态提醒（仅在难题突破模式下经 PromptContext 注入，不击穿系统提示前缀缓存）。
+ * @param {{reasons?: Array<{kind: string, count?: number, file?: string, ops?: number, steps?: number, elapsedSeconds?: number, noProgressSteps?: number}>}|null|undefined} stuck 卡住状态快照。
+ * @returns {string} 提醒文本；无卡住信号时返回空串。
+ */
+export function stuckNudge(stuck) {
+  if (!stuck || !Array.isArray(stuck.reasons) || stuck.reasons.length === 0) return ''
+  const parts = []
+  for (const reason of stuck.reasons) {
+    if (reason.kind === 'consecutive_errors') {
+      parts.push(`The last ${reason.count} tool calls failed in a row.`)
+    } else if (reason.kind === 'tool_calls') {
+      parts.push(`Already ${reason.count} tool calls in this turn without finishing.`)
+    } else if (reason.kind === 'file_churn') {
+      parts.push(`Repeated reads/edits on \`${reason.file}\` (${reason.ops} ops across ${reason.steps} steps).`)
+    } else if (reason.kind === 'stagnation') {
+      if (reason.elapsedSeconds > 0 && reason.steps > 0) {
+        parts.push(`Long run without convergence (${reason.elapsedSeconds}s, ${reason.steps} steps).`)
+      } else {
+        parts.push(`${reason.noProgressSteps} steps without measurable progress.`)
+      }
+    } else if (reason.kind === 'test_failures') {
+      parts.push(`Self-tests/checks failed ${reason.count} times.`)
+    }
+  }
+  if (parts.length === 0) return ''
+  return `[Advisor intervention: ${parts.join(' ')} Treat this as a mandatory checkpoint: pause edits and shell runs, and call \`consult_advisor\` on your very next step (phase: "stuck" or "solve") with a concise \`focus\` summarizing what you observed, tried, and what remains unresolved.]`
+}
+
+/**
+ * 连续工具失败时的动态提醒（兼容旧接口，委托给 `stuckNudge`）。
  * @param {number} failureCount 连续失败次数。
  * @returns {string} 提醒文本。
  */
 export function stuckFailureNudge(failureCount) {
-  return `[Advisor note: The last ${failureCount} tool calls failed in a row. Before trying another variation, consider calling \`consult_advisor\` (phase: "stuck" or "solve") with a concise \`focus\` explaining what you tried and where it failed.]`
+  return stuckNudge({
+    consecutiveErrors: failureCount,
+    reasons: [{ kind: 'consecutive_errors', count: failureCount }],
+  })
 }
 
 /**
@@ -124,11 +156,12 @@ export function mainModelSection(strategy = 'minimax', reviewEverySteps = 10) {
       'A second advisor model is available through the `consult_advisor` tool. It reads this conversation and replies with written guidance; it has no tools and cannot act, so you remain responsible for verifying and delivering the work.',
       '',
       'Stay self-reliant on straightforward, routine, or easily reversible work — do not consult just to rubber-stamp obvious steps.',
+      'If the runtime injects an `[Advisor intervention: ...]` note because stuck or high-effort signals fired, pause and call `consult_advisor` on your next step before continuing.',
       'Consult `consult_advisor` across any domain (coding, academic writing, slides/PPT, research, learning, or planning) when you hit a genuine leverage point:',
       '- Hard problem or impasse (`phase: "solve"` or `"stuck"`): a tricky derivation, architecture puzzle, conceptual deadlock, or repeated failed attempts where a second model\'s perspective can break through.',
       '- High-stakes decision or conflicting evidence (`phase: "decide"` or `"pivot"`): competing constraints, important trade-offs, or sources/data that contradict each other.',
       '- Foundational structure (`phase: "plan"`): before committing to a complex outline, methodology, or multi-file design where an early wrong turn would cause heavy rework.',
-      '- Complex wrap-up (`phase: "final"`): when a demanding deliverable is ready and warrants an independent cross-check.',
+      '- Do NOT spend a `phase: "final"` check when your own verification/tests already passed cleanly; reserve `consult_advisor` for genuine impasses or unresolved design risks.',
       '',
       'Always pass a short, concrete `focus` stating the exact question, trade-off, or failure you want the advisor to weigh in on. If the user\'s intent is ambiguous, ask the user directly instead of asking the advisor to guess.',
       'Call it as its own step, never in the same batch as file writes or other mutations.',

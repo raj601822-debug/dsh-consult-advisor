@@ -1,0 +1,391 @@
+/**
+ * 多信号「卡住」判定器（纯函数 + 轻量按会话状态机）。
+ *
+ * 解决单一 `consecutiveFailures` 漏报「工具都成功但方向错了」的问题：
+ *   1. `consecutive_errors`: 连续工具报错（兼容既有信号）
+ *   2. `tool_calls`: 本轮 / 自上次咨询以来工具调用数超阈值
+ *   3. `file_churn`: 同一文件反复读写/修改
+ *   4. `stagnation`: 长时间（且多步）未收敛，或连续多步无实质改动/验证通过
+ *   5. `test_failures`: 自测 / 验证命令反复失败（含 pwsh 非零退出码与失败输出）
+ *
+ * 简单任务（低工具数、无反复踩坑、快速收敛）全部信号保持静默，零打扰、不额外注提示词。
+ * 为避免 `runtimeContext.project` 每步重复注入相同提醒，触发状态按信号签名锁存；
+ * 调用 `consult_advisor`、新人工消息或新一轮开始时清零重计。
+ */
+
+const FILE_READ_TOOLS = new Set(['read', 'read_file', 'read_image'])
+const FILE_WRITE_TOOLS = new Set(['write', 'edit', 'write_file', 'edit_file', 'apply_patch'])
+const COMMAND_TOOLS = new Set(['pwsh', 'bash', 'shell', 'terminal', 'run_command'])
+
+const SEARCH_OR_READONLY_CMD_RE = /^\s*(?:rg|grep|select-string|findstr|get-childitem|gci|ls|dir|cat|type|get-content|gc|head|tail|pwd|test-path|which|where(?:\.exe)?|git\s+(?:status|diff|log|show|branch))\b/i
+const VERIFICATION_CMD_RE = /\b(?:node\s+--test|npm\s+(?:test|run\s+(?:test|check|lint|build|verify))|pnpm\s+(?:test|run\s+(?:test|check|lint|build|verify))|yarn\s+(?:test|check|lint|build|verify)|pytest|python\s+-m\s+(?:pytest|unittest)|vitest|jest|mocha|ava|tap|cargo\s+(?:test|check)|go\s+test|tsc\b|eslint\b|ruff\b|mypy\b|flake8\b)\b/i
+const SCRIPT_EXEC_CMD_RE = /(?:^|[;&|]\s*)(?:node|python|python3|deno|bun)\s+(?!-v\b|--version\b)/i
+const EXIT_FAILURE_RE = /\[exit code:\s*[1-9]\d*\]|\[timed out after \d+ms\]/i
+const TEST_FAIL_OUTPUT_RE = /^\s*(?:not ok \d+|FAIL\b|AssertionError\b|SyntaxError:|TypeError:|ReferenceError:|#\s*fail\s+[1-9]\d*)|\b\d+\s+failed\b/im
+
+/**
+ * 解析 `tool/call` 的原始 arguments。
+ * @param {unknown} raw 原始参数（字符串或对象）。
+ * @returns {Record<string, unknown>} 解析后的对象，失败时返回空对象。
+ */
+export function parseCallArgs(raw) {
+  if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) return raw
+  if (typeof raw !== 'string') return {}
+  const trimmed = raw.trim()
+  if (trimmed === '') return {}
+  try {
+    const parsed = JSON.parse(trimmed)
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * 归一化文件路径（统一斜杠、去 `./`，保留展示路径）。
+ * @param {unknown} value 原始路径。
+ * @returns {{key: string, display: string}|undefined} 归一化路径。
+ */
+export function normalizeFilePath(value) {
+  if (typeof value !== 'string') return undefined
+  const cleaned = value.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+  if (cleaned === '') return undefined
+  return { key: cleaned.toLowerCase(), display: cleaned }
+}
+
+/**
+ * 从工具调用提取读写的文件目标。
+ * @param {string} toolName 小写工具名。
+ * @param {Record<string, unknown>} args 参数对象。
+ * @returns {Array<{key: string, display: string, kind: 'read'|'write', signature: string}>} 文件操作列表。
+ */
+export function extractFileOps(toolName, args) {
+  if (toolName === 'apply_patch') {
+    const input = typeof args.input === 'string' ? args.input : ''
+    const out = []
+    const re = /^\*\*\* (?:Update|Add|Delete|Move to) File:\s*(.+)$/gm
+    let match
+    while ((match = re.exec(input)) !== null) {
+      const norm = normalizeFilePath(match[1])
+      if (norm) out.push({ ...norm, kind: 'write', signature: `write:${norm.key}` })
+    }
+    return out
+  }
+  if (toolName === 'str_replace_editor') {
+    const norm = normalizeFilePath(args.path ?? args.file_path)
+    if (!norm) return []
+    const kind = args.command === 'view' ? 'read' : 'write'
+    const range = Array.isArray(args.view_range) ? args.view_range.join(':') : ''
+    return [{ ...norm, kind, signature: `${kind}:${norm.key}:${range}` }]
+  }
+  if (FILE_READ_TOOLS.has(toolName)) {
+    const norm = normalizeFilePath(args.file_path ?? args.path ?? args.Path ?? args.target_file)
+    if (!norm) return []
+    const offset = typeof args.offset === 'number' ? args.offset : 1
+    const limit = typeof args.limit === 'number' ? args.limit : 0
+    return [{ ...norm, kind: 'read', signature: `read:${norm.key}:${offset}:${limit}` }]
+  }
+  if (FILE_WRITE_TOOLS.has(toolName)) {
+    const norm = normalizeFilePath(args.file_path ?? args.path ?? args.Path ?? args.target_file)
+    if (!norm) return []
+    return [{ ...norm, kind: 'write', signature: `write:${norm.key}` }]
+  }
+  return []
+}
+
+/**
+ * 判断一条命令是否为自测 / 验证类命令。
+ * @param {string} command 命令正文。
+ * @returns {boolean} 是否为验证命令。
+ */
+export function isVerificationCommand(command) {
+  if (typeof command !== 'string') return false
+  const trimmed = command.trim()
+  if (trimmed === '') return false
+  if (VERIFICATION_CMD_RE.test(trimmed)) return true
+  if (SEARCH_OR_READONLY_CMD_RE.test(trimmed)) return false
+  return SCRIPT_EXEC_CMD_RE.test(trimmed)
+}
+
+/**
+ * 从 `tool/result` 消息里提取纯文本。
+ * @param {object|undefined} message ToolResultMessage。
+ * @returns {string} 拼接文本。
+ */
+function resultTextOf(message) {
+  const blocks = message?.content
+  if (!Array.isArray(blocks)) return ''
+  return blocks
+    .filter(b => b !== null && typeof b === 'object' && b.type === 'text' && typeof b.text === 'string')
+    .map(b => b.text)
+    .join('\n')
+}
+
+/**
+ * 创建单会话的多信号卡住检测器。
+ * @param {{now?: () => number}} [options] 选项（测试可注入假时钟）。
+ * @returns {object} 检测器实例。
+ */
+export function createSessionStuckTracker(options = {}) {
+  const now = typeof options.now === 'function' ? options.now : () => Date.now()
+  const callMeta = new Map()
+  const fileStats = new Map()
+
+  let currentStep = 0
+  let stepsSinceReset = 0
+  let stepsSinceProgress = 0
+  let hasProgressInStep = false
+  let toolCallsSinceReset = 0
+  let consecutiveErrors = 0
+  let consecutiveTestFailures = 0
+  let testFailuresSinceReset = 0
+  let lastVerificationPassed = false
+  let windowStartedAt = now()
+  let lastProgressAt = now()
+  let lastLatchedSignature = ''
+  let lastLatchedResult = null
+
+  function resetWindow(atMs = now()) {
+    callMeta.clear()
+    fileStats.clear()
+    stepsSinceReset = 0
+    stepsSinceProgress = 0
+    hasProgressInStep = false
+    toolCallsSinceReset = 0
+    consecutiveErrors = 0
+    consecutiveTestFailures = 0
+    testFailuresSinceReset = 0
+    lastVerificationPassed = false
+    windowStartedAt = atMs
+    lastProgressAt = atMs
+    lastLatchedSignature = ''
+    lastLatchedResult = null
+  }
+
+  function observeEvent(event) {
+    if (!event || typeof event !== 'object') return
+    const atMs = typeof event.timestamp === 'number' && Number.isFinite(event.timestamp) ? event.timestamp : now()
+
+    if (event.type === 'turn/start') {
+      currentStep = 0
+      resetWindow(atMs)
+      return
+    }
+
+    if (event.type === 'user/message' && event.data?.source?.kind === 'user') {
+      resetWindow(atMs)
+      return
+    }
+
+    if (event.type === 'step/start') {
+      currentStep = typeof event.data?.step === 'number' ? event.data.step : (currentStep + 1)
+      hasProgressInStep = false
+      return
+    }
+
+    if (event.type === 'step/end') {
+      stepsSinceReset += 1
+      if (hasProgressInStep) stepsSinceProgress = 0
+      else stepsSinceProgress += 1
+      hasProgressInStep = false
+      return
+    }
+
+    if (event.type === 'tool/call') {
+      const data = event.data ?? {}
+      const rawName = typeof data.name === 'string' ? data.name : ''
+      const toolName = rawName.toLowerCase()
+      if (toolName === 'consult_advisor') {
+        resetWindow(atMs)
+        return
+      }
+      toolCallsSinceReset += 1
+      const step = typeof data.step === 'number' ? data.step : (currentStep > 0 ? currentStep : stepsSinceReset + 1)
+      const args = parseCallArgs(data.arguments ?? data.args ?? data.input)
+      const fileOps = extractFileOps(toolName, args)
+      const isCommand = COMMAND_TOOLS.has(toolName)
+      const command = isCommand ? String(args.command ?? args.CommandLine ?? args.cmd ?? '') : ''
+      const isVerification = isCommand && isVerificationCommand(command)
+
+      for (const op of fileOps) {
+        let entry = fileStats.get(op.key)
+        if (!entry) {
+          entry = {
+            display: op.display,
+            reads: 0,
+            writes: 0,
+            total: 0,
+            readSignatures: new Set(),
+            steps: new Set(),
+          }
+          fileStats.set(op.key, entry)
+        }
+        entry.steps.add(step)
+        if (op.kind === 'write') {
+          entry.writes += 1
+          entry.total += 1
+        } else {
+          // 分段 offset 读取同一个大文件时，首读计 1 次，后续只有重复读同片段或写后重读才累计为反复读。
+          const countRead = entry.readSignatures.size === 0 || entry.readSignatures.has(op.signature) || entry.writes > 0 || entry.readSignatures.size >= 3
+          entry.readSignatures.add(op.signature)
+          if (countRead) {
+            entry.reads += 1
+            entry.total += 1
+          }
+        }
+      }
+
+      if (typeof data.callId === 'string') {
+        callMeta.set(data.callId, {
+          name: toolName,
+          fileOps,
+          isCommand,
+          isVerification,
+        })
+      }
+      return
+    }
+
+    if (event.type === 'tool/result') {
+      const message = event.data?.message
+      const callId = message?.source?.callId
+      const meta = typeof callId === 'string' ? callMeta.get(callId) : undefined
+      if (meta?.name === 'consult_advisor') {
+        resetWindow(atMs)
+        return
+      }
+
+      const isError = message?.isError === true
+      if (isError) {
+        consecutiveErrors += 1
+      } else if (message?.source?.kind === 'tool') {
+        consecutiveErrors = 0
+      }
+
+      if (meta?.isVerification) {
+        const text = resultTextOf(message)
+        const failed = isError || EXIT_FAILURE_RE.test(text) || TEST_FAIL_OUTPUT_RE.test(text)
+        if (failed) {
+          consecutiveTestFailures += 1
+          testFailuresSinceReset += 1
+          lastVerificationPassed = false
+        } else {
+          consecutiveTestFailures = 0
+          lastVerificationPassed = true
+          hasProgressInStep = true
+          lastProgressAt = atMs
+        }
+      }
+
+      if (!isError && meta && meta.fileOps.some(op => op.kind === 'write')) {
+        lastVerificationPassed = false
+        // 首次/第二次写某文件视作推进；同一文件改到 3 次以上视作震荡，不再清零无进展步数。
+        const nonChurnWrite = meta.fileOps.some(op => op.kind === 'write' && (fileStats.get(op.key)?.writes ?? 0) <= 2)
+        if (nonChurnWrite) {
+          hasProgressInStep = true
+          lastProgressAt = atMs
+        }
+      }
+    }
+  }
+
+  function evaluate(config = {}) {
+    const errThresh = config.stuckConsecutiveErrorsThreshold ?? 2
+    const toolThresh = config.stuckToolCallsThreshold ?? 16
+    const fileOpsThresh = config.stuckFileOpsThreshold ?? 5
+    const elapsedThresh = config.stuckElapsedMs ?? 180000
+    const minStepsElapsed = config.stuckMinStepsForElapsed ?? 8
+    const noProgStepsThresh = config.stuckNoProgressSteps ?? 10
+    const testFailThresh = config.stuckTestFailuresThreshold ?? 2
+
+    const reasons = []
+    const sigParts = []
+
+    if (consecutiveErrors >= errThresh) {
+      const tier = consecutiveErrors >= errThresh * 2 ? 2 : 1
+      reasons.push({ kind: 'consecutive_errors', count: consecutiveErrors })
+      sigParts.push(`consecutive_errors:${tier}:${consecutiveErrors}`)
+    }
+
+    // 若最近一次自测刚通过且其后未再修改代码、也无连续错误，说明正在收尾，不强制打断。
+    const settledAfterPass = lastVerificationPassed && consecutiveErrors === 0 && consecutiveTestFailures === 0
+
+    if (!settledAfterPass && toolCallsSinceReset >= toolThresh) {
+      const tier = toolCallsSinceReset >= toolThresh * 2 ? 2 : 1
+      reasons.push({ kind: 'tool_calls', count: toolCallsSinceReset })
+      sigParts.push(`tool_calls:${tier}`)
+    }
+
+    let worstFile = null
+    for (const entry of fileStats.values()) {
+      const stepCount = entry.steps.size
+      const writeChurn = entry.writes >= 3 && stepCount >= 3
+      const mixedChurn = entry.total >= fileOpsThresh && entry.writes >= 2 && stepCount >= 3
+      const readChurn = entry.total >= fileOpsThresh + 1 && stepCount >= 4
+      if (!writeChurn && !mixedChurn && !readChurn) continue
+      if (worstFile === null || entry.total > worstFile.total || (entry.total === worstFile.total && entry.writes > worstFile.writes)) {
+        worstFile = entry
+      }
+    }
+    if (!settledAfterPass && worstFile !== null) {
+      const tier = worstFile.total >= fileOpsThresh * 2 || worstFile.writes >= 5 ? 2 : 1
+      reasons.push({
+        kind: 'file_churn',
+        file: worstFile.display,
+        ops: worstFile.total,
+        steps: worstFile.steps.size,
+      })
+      sigParts.push(`file_churn:${worstFile.display.toLowerCase()}:${tier}`)
+    }
+
+    const noProgressMs = Math.max(0, now() - lastProgressAt)
+    const timeStagnated = noProgressMs >= elapsedThresh && stepsSinceReset >= minStepsElapsed
+    const stepStagnated = stepsSinceProgress >= noProgStepsThresh
+    if (!settledAfterPass && (timeStagnated || stepStagnated)) {
+      const tier = (noProgressMs >= elapsedThresh * 2 || stepsSinceProgress >= noProgStepsThresh * 2) ? 2 : 1
+      reasons.push({
+        kind: 'stagnation',
+        elapsedSeconds: timeStagnated ? Math.round(noProgressMs / 1000) : 0,
+        steps: stepsSinceReset,
+        noProgressSteps: stepsSinceProgress,
+      })
+      sigParts.push(`stagnation:${tier}`)
+    }
+
+    if (consecutiveTestFailures >= testFailThresh || testFailuresSinceReset >= testFailThresh + 1) {
+      const count = Math.max(consecutiveTestFailures, testFailuresSinceReset)
+      const tier = (consecutiveTestFailures >= testFailThresh * 2 || testFailuresSinceReset >= testFailThresh + 3) ? 2 : 1
+      reasons.push({ kind: 'test_failures', count })
+      sigParts.push(`test_failures:${tier}`)
+    }
+
+    if (reasons.length === 0) {
+      lastLatchedSignature = ''
+      lastLatchedResult = null
+      return null
+    }
+
+    const signature = sigParts.sort().join('|')
+    // 签名未升级时返回锁存快照，避免每步因秒数/次数+1 触发 runtimeContext 重复注入整段 reminder。
+    if (signature === lastLatchedSignature && lastLatchedResult !== null) {
+      return lastLatchedResult
+    }
+
+    const result = {
+      consecutiveErrors,
+      toolCalls: toolCallsSinceReset,
+      steps: stepsSinceReset,
+      reasons,
+    }
+    lastLatchedSignature = signature
+    lastLatchedResult = result
+    return result
+  }
+
+  return {
+    observeEvent,
+    evaluate,
+    consecutiveFailures: () => consecutiveErrors,
+    reset: () => resetWindow(now()),
+  }
+}

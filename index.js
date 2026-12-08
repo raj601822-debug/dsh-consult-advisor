@@ -24,7 +24,7 @@ import {
 } from './src/config.js'
 import { createAdvisorCommand } from './src/advisor-command.js'
 import { createAdvisorState } from './src/advisor-state.js'
-import { mainModelSection, stuckFailureNudge } from './src/policy.js'
+import { mainModelSection, stuckNudge } from './src/policy.js'
 import { createProactivePreStep } from './src/proactive.js'
 import { probeAdvisorRoute, registerProbeRoute, registerStatsRoute } from './src/probe.js'
 import { createRuntime } from './src/runtime.js'
@@ -186,12 +186,23 @@ export function apply(ctx, rawConfig) {
         disposeStuckContext = ctx.systemPrompt.context({
           name: 'consult-advisor-stuck-nudge',
           order: 10300,
+          interpolate: false,
           text: context => {
             const config = current().config
             if (config.strategy !== 'breakthrough') return ''
             if (!activeForStep(context?.agent, context?.modelSelection)) return ''
-            const failures = runtime.consecutiveFailuresOf(context?.agent?.session)
-            return failures >= 2 ? stuckFailureNudge(failures) : ''
+            const session = context?.agent?.session
+            const sessionId = session?.id
+            if (typeof sessionId === 'string') {
+              const turn = runtime.observeTurn(session).turn
+              const turnKey = `${sessionId}#${turn ?? 'live'}`
+              const configuredMax = config.maxConsultationsPerTurn ?? 4
+              const baseLimit = Math.min(configuredMax, config.breakthroughMaxPerTurn ?? 2)
+              const maxInTurn = baseLimit + (config.refineEnabled ? config.maxRefinements : 0)
+              if (runtime.requestCountOf(turnKey) >= maxInTurn) return ''
+            }
+            const stuck = runtime.stuckStateOf(session, config)
+            return stuck ? stuckNudge(stuck) : ''
           },
         })
       }

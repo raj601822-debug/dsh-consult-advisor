@@ -69,6 +69,14 @@ export const DEFAULTS = Object.freeze({
   // 按调用传 agySandbox:true（agy --sandbox，终端受限）。纵深防御，默认关闭：
   // 契约靠 route-observer 的事后观测强制，不靠沙箱。
   routeSandbox: false,
+  // 疑难会诊模式（breakthrough）多信号「卡住」检测默认阈值（简单任务保持零打扰）。
+  stuckConsecutiveErrorsThreshold: 2,
+  stuckToolCallsThreshold: 16,
+  stuckFileOpsThreshold: 5,
+  stuckElapsedMs: 180000,
+  stuckMinStepsForElapsed: 8,
+  stuckNoProgressSteps: 10,
+  stuckTestFailuresThreshold: 2,
 })
 
 /** 允许的审阅/求助阶段。 */
@@ -184,6 +192,13 @@ export function normalizeConfig(raw) {
     ? threshold
     : DEFAULTS.refineThreshold
   config.maxRefinements = positiveInt(read('maxRefinements', DEFAULTS.maxRefinements), DEFAULTS.maxRefinements)
+  config.stuckConsecutiveErrorsThreshold = positiveInt(read('stuckConsecutiveErrorsThreshold', DEFAULTS.stuckConsecutiveErrorsThreshold), DEFAULTS.stuckConsecutiveErrorsThreshold)
+  config.stuckToolCallsThreshold = positiveInt(read('stuckToolCallsThreshold', DEFAULTS.stuckToolCallsThreshold), DEFAULTS.stuckToolCallsThreshold)
+  config.stuckFileOpsThreshold = positiveInt(read('stuckFileOpsThreshold', DEFAULTS.stuckFileOpsThreshold), DEFAULTS.stuckFileOpsThreshold)
+  config.stuckElapsedMs = positiveInt(read('stuckElapsedMs', DEFAULTS.stuckElapsedMs), DEFAULTS.stuckElapsedMs)
+  config.stuckMinStepsForElapsed = positiveInt(read('stuckMinStepsForElapsed', DEFAULTS.stuckMinStepsForElapsed), DEFAULTS.stuckMinStepsForElapsed)
+  config.stuckNoProgressSteps = positiveInt(read('stuckNoProgressSteps', DEFAULTS.stuckNoProgressSteps), DEFAULTS.stuckNoProgressSteps)
+  config.stuckTestFailuresThreshold = positiveInt(read('stuckTestFailuresThreshold', DEFAULTS.stuckTestFailuresThreshold), DEFAULTS.stuckTestFailuresThreshold)
 
   if (config.enabled) {
     if (config.provider === '') problems.push('enabled=true 时必须配置 provider')
