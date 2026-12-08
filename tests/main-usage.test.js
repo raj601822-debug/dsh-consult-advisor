@@ -1,6 +1,150 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { diffMainUsage, estimateCredits, normalizeMainUsage, readMainUsage } from '../src/main-usage.js'
+import {
+  estimateCredits,
+  MainUsageFolder,
+  mainUsageOfEvent,
+  normalizeMainUsage,
+  readMainUsage,
+} from '../src/main-usage.js'
+
+test('MainUsageFolder 累加不同 step 的用量', () => {
+  const folder = new MainUsageFolder()
+  folder.apply({ type: 'assistant/message', data: { turn: 1, step: 1, usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 500 } } })
+  folder.apply({ type: 'assistant/message', data: { turn: 1, step: 2, usage: { inputTokens: 200, outputTokens: 20, cacheReadTokens: 600 } } })
+  const s = folder.snapshot()
+  assert.equal(s.mainCalls, 2)
+  assert.equal(s.mainBilledInputTokens, 100 + 500 + 200 + 600)
+  assert.equal(s.mainOutputTokens, 30)
+  assert.equal(s.mainTotalTokens, 100 + 500 + 200 + 600 + 30)
+})
+
+test('MainUsageFolder 对同一 (turn, step) 的二次结算做替换而不是叠加', () => {
+  // 与宿主的 addReplacing 一致：被覆盖的尝试不能被计两次。
+  const folder = new MainUsageFolder()
+  folder.apply({ type: 'assistant/attempt', data: { turn: 1, step: 1, usage: { inputTokens: 100, outputTokens: 10 } } })
+  folder.apply({ type: 'assistant/message', data: { turn: 1, step: 1, usage: { inputTokens: 150, outputTokens: 15 } } })
+  const s = folder.snapshot()
+  assert.equal(s.mainCalls, 1)
+  assert.equal(s.mainBilledInputTokens, 150)
+  assert.equal(s.mainOutputTokens, 15)
+})
+
+test('MainUsageFolder 在 retry-started 后让新尝试重新计入', () => {
+  // 与宿主一致：retry-started 清空替换槽，于是重试后的 attempt 是「叠加」
+  // 而不是「替换」——失败的那次尝试确实也消耗了 token，两次都要计入。
+  const folder = new MainUsageFolder()
+  folder.apply({ type: 'assistant/attempt', data: { turn: 1, step: 1, usage: { inputTokens: 100, outputTokens: 10 } } })
+  folder.apply({ type: 'llm/retry-started', data: { turn: 1, step: 1 } })
+  folder.apply({ type: 'assistant/message', data: { turn: 1, step: 1, usage: { inputTokens: 200, outputTokens: 20 } } })
+  const s = folder.snapshot()
+  assert.equal(s.mainBilledInputTokens, 300)
+  assert.equal(s.mainOutputTokens, 30)
+  assert.equal(s.mainCalls, 2)
+})
+
+test('MainUsageFolder 忽略不相关事件', () => {
+  const folder = new MainUsageFolder()
+  folder.apply({ type: 'step/end', data: {} })
+  folder.apply({ type: 'user/message', data: {} })
+  folder.apply({ type: 'assistant/message', data: { usage: { inputTokens: 0, outputTokens: 0 } } })
+  assert.equal(folder.snapshot().hasMainUsage, false)
+  assert.equal(folder.snapshot().mainCalls, 0)
+})
+
+test('mainUsageOfEvent reads the main-model usage off an assistant message', () => {
+  const u = mainUsageOfEvent({
+    type: 'assistant/message',
+    data: { usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 900, cacheWriteTokens: 5 } },
+  })
+  assert.equal(u.uncachedInputTokens, 100)
+  assert.equal(u.outputTokens, 20)
+  assert.equal(u.cacheReadTokens, 900)
+  assert.equal(u.cacheWriteTokens, 5)
+  assert.equal(u.billedInputTokens, 100 + 900 + 5)
+  assert.equal(u.totalTokens, 100 + 900 + 5 + 20)
+})
+
+test('mainUsageOfEvent also accepts a retried attempt', () => {
+  const u = mainUsageOfEvent({
+    type: 'assistant/attempt',
+    data: { usage: { inputTokens: 7, outputTokens: 3 } },
+  })
+  assert.equal(u.uncachedInputTokens, 7)
+  assert.equal(u.totalTokens, 10)
+})
+
+test('mainUsageOfEvent falls back to the stream usage chunk', () => {
+  // assistant/attempt 没有顶层 usage 字段，它只在 stream 里 —— 宿主自己的
+  // token-meter 投影也是这么取的。
+  const u = mainUsageOfEvent({
+    type: 'assistant/attempt',
+    data: {
+      stream: [
+        { type: 'chunk', chunk: { type: 'text-delta', text: 'x' } },
+        { type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 12, outputTokens: 4, cacheReadTokens: 6 } } },
+      ],
+    },
+  })
+  assert.equal(u.uncachedInputTokens, 12)
+  assert.equal(u.outputTokens, 4)
+  assert.equal(u.cacheReadTokens, 6)
+  assert.equal(u.billedInputTokens, 18)
+  assert.equal(u.totalTokens, 22)
+})
+
+test('mainUsageOfEvent takes the LAST usage chunk in the stream', () => {
+  const u = mainUsageOfEvent({
+    type: 'assistant/attempt',
+    data: {
+      stream: [
+        { type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 1, outputTokens: 1 } } },
+        { type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 20, outputTokens: 5 } } },
+      ],
+    },
+  })
+  assert.equal(u.uncachedInputTokens, 20)
+  assert.equal(u.outputTokens, 5)
+})
+
+test('mainUsageOfEvent prefers the top-level usage over the stream copy', () => {
+  // 顶层与 stream 同时存在时只取一份，不能重复计。
+  const u = mainUsageOfEvent({
+    type: 'assistant/message',
+    data: {
+      usage: { inputTokens: 30, outputTokens: 6 },
+      stream: [{ type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 30, outputTokens: 6 } } }],
+    },
+  })
+  assert.equal(u.uncachedInputTokens, 30)
+  assert.equal(u.totalTokens, 36)
+})
+
+test('mainUsageOfEvent ignores events that carry no main-model usage', () => {
+  assert.equal(mainUsageOfEvent({ type: 'step/end', data: {} }), undefined)
+  assert.equal(mainUsageOfEvent({ type: 'user/message', data: {} }), undefined)
+  assert.equal(mainUsageOfEvent({ type: 'assistant/message', data: {} }), undefined)
+  assert.equal(mainUsageOfEvent({ type: 'assistant/message' }), undefined)
+  assert.equal(mainUsageOfEvent(undefined), undefined)
+  assert.equal(mainUsageOfEvent(null), undefined)
+})
+
+test('mainUsageOfEvent ignores a zero-usage event', () => {
+  assert.equal(mainUsageOfEvent({
+    type: 'assistant/message',
+    data: { usage: { inputTokens: 0, outputTokens: 0 } },
+  }), undefined)
+})
+
+test('mainUsageOfEvent clamps negative and non-finite values', () => {
+  const u = mainUsageOfEvent({
+    type: 'assistant/message',
+    data: { usage: { inputTokens: -5, outputTokens: Number.NaN, cacheReadTokens: 10 } },
+  })
+  assert.equal(u.uncachedInputTokens, 0)
+  assert.equal(u.outputTokens, 0)
+  assert.equal(u.cacheReadTokens, 10)
+})
 
 test('normalizeMainUsage sums the disjoint buckets into a billed input total', () => {
   const u = normalizeMainUsage({
@@ -28,41 +172,6 @@ test('normalizeMainUsage returns undefined when every bucket is zero', () => {
   // 0 与「没数据」是两回事：空投影不该被当成一次零消耗的调用。
   assert.equal(normalizeMainUsage({}), undefined)
   assert.equal(normalizeMainUsage({ uncachedInputTokens: 0, outputTokens: 0 }), undefined)
-})
-
-test('normalizeMainUsage ignores negative and non-finite values', () => {
-  const u = normalizeMainUsage({ uncachedInputTokens: -5, outputTokens: Number.NaN, cacheReadTokens: 10 })
-  assert.equal(u.uncachedInputTokens, 0)
-  assert.equal(u.outputTokens, 0)
-  assert.equal(u.cacheReadTokens, 10)
-})
-
-test('diffMainUsage returns the increase between two readings', () => {
-  const before = normalizeMainUsage({ uncachedInputTokens: 1000, outputTokens: 100 })
-  const after = normalizeMainUsage({ uncachedInputTokens: 1500, outputTokens: 180 })
-  const d = diffMainUsage(before, after)
-  assert.equal(d.reliable, true)
-  assert.equal(d.delta.uncachedInputTokens, 500)
-  assert.equal(d.delta.outputTokens, 80)
-  assert.equal(d.delta.totalTokens, 580)
-})
-
-test('diffMainUsage without a baseline reports the total and marks it unreliable', () => {
-  const d = diffMainUsage(undefined, normalizeMainUsage({ uncachedInputTokens: 42 }))
-  assert.equal(d.reliable, false)
-  assert.equal(d.delta.uncachedInputTokens, 42)
-})
-
-test('diffMainUsage clamps a negative delta and marks it unreliable', () => {
-  const before = normalizeMainUsage({ uncachedInputTokens: 100 })
-  const after = normalizeMainUsage({ uncachedInputTokens: 40 })
-  const d = diffMainUsage(before, after)
-  assert.equal(d.reliable, false)
-  assert.equal(d.delta.uncachedInputTokens, 0)
-})
-
-test('diffMainUsage without an after-reading yields nothing', () => {
-  assert.equal(diffMainUsage(normalizeMainUsage({ outputTokens: 1 }), undefined), undefined)
 })
 
 test('readMainUsage reads the host tokenUsage projection', () => {

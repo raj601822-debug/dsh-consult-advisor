@@ -4,6 +4,8 @@
  * 这里只放"必须活过单次工具调用"的状态；会话内容一律从会话日志现取。
  */
 
+import { MainUsageFolder } from './main-usage.js'
+
 /**
  * 阶段超时的标记错误。用它把"超时"和"被取消"区分开。
  * @param {string} phase 阶段名。
@@ -117,25 +119,33 @@ export function createRuntime() {
     if (typeof entry.route === 'string' && entry.route.length > 0) stat.lastRoute = entry.route
     if (typeof entry.status === 'string') stat.lastStatus = entry.status
     stat.lastVerdict = entry.status === 'ok' ? entry.verdict : undefined
-    // 主模型侧用量：与顾问侧分开累加（单位不同：主模型按 token 计费，
-    // 顾问走订阅配额桶）。缺失时保留 hasMainUsage=false，绝不用 0 冒充。
-    if (entry.mainUsage && typeof entry.mainUsage === 'object') {
-      stat.mainCalls += 1
-      stat.mainBilledInputTokens += entry.mainUsage.billedInputTokens ?? 0
-      stat.mainOutputTokens += entry.mainUsage.outputTokens ?? 0
-      stat.mainCacheReadTokens += entry.mainUsage.cacheReadTokens ?? 0
-      stat.mainCacheWriteTokens += entry.mainUsage.cacheWriteTokens ?? 0
-      stat.mainTotalTokens += entry.mainUsage.totalTokens ?? 0
-      if (typeof entry.mainCredits === 'number' && Number.isFinite(entry.mainCredits)) {
-        stat.mainCredits += entry.mainCredits
-      }
-      stat.hasMainUsage = true
-    }
   }
   let globalStat = emptyStats()
+  // 主模型用量按会话累计（从会话事件流里取，宿主把主模型 usage 挂在
+  // assistant/message 与 assistant/attempt 事件上）。按 sessionId 索引，
+  // 因为统计接口是按 id 查询的。
+  const mainFolders = new Map()
+  const globalMainFolder = new MainUsageFolder()
+  const mainUsageOfSessionId = (sessionId) => {
+    const folder = mainFolders.get(sessionId)
+    return folder === undefined ? undefined : folder.snapshot()
+  }
   const runtime = {
     recordSessionEvent(session, event, maxEvents) {
       if (session === null || session === undefined || typeof session !== 'object') return
+      // 主模型侧用量：先于一切其它记账，事件流是唯一的真实来源。
+      // 折叠语义与宿主的 token-meter 投影一致（同 turn/step 替换、
+      // retry 时清空替换槽），否则两边对不上账。
+      const sessionId = typeof session.id === 'string' ? session.id : undefined
+      if (sessionId !== undefined) {
+        let folder = mainFolders.get(sessionId)
+        if (folder === undefined) {
+          folder = new MainUsageFolder()
+          mainFolders.set(sessionId, folder)
+        }
+        folder.apply(event)
+      }
+      globalMainFolder.apply(event)
       let current = sessionLogs.get(session)
       if (!current) {
         current = {
@@ -283,13 +293,21 @@ export function createRuntime() {
 
     /**
      * 读取某会话的轻量顾问统计快照。
+     *
+     * 主模型侧用量来自会话事件流（与顾问调用次数无关：主模型每一轮都在花
+     * token，而顾问只是其中一个触发点），所以在这里挂上去，而不是挂在
+     * 「一次顾问调用」的条目上。
      * @param {string|undefined} sessionId 会话 id。
      * @returns {object|undefined} 统计快照；未调用过时返回 undefined。
      */
     statsOf(sessionId) {
       if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
       const stat = sessionStats.get(sessionId)
-      return stat ? { ...stat } : undefined
+      const main = mainUsageOfSessionId(sessionId)
+      // 主模型用量与顾问调用次数互相独立：主模型每一轮都在花 token，哪怕
+      // 这一轮没有问过顾问。所以任何一边有数据都要能读出来。
+      if (stat === undefined && main === undefined) return undefined
+      return { ...(stat ?? emptyStats()), ...(main ?? {}) }
     },
 
     /**
@@ -299,6 +317,7 @@ export function createRuntime() {
     globalStats() {
       return {
         ...globalStat,
+        ...globalMainFolder.snapshot(),
         sessionCount: sessionStats.size,
       }
     },

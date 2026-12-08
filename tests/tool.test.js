@@ -405,48 +405,39 @@ test('focus 含 sha256 摘要不被误判为凭据；max-tokens 有正文时保�
   assert.equal(result.status, 'ok')
   assert.equal(result.truncated, true)
   assert.equal(result.advice, ADVICE)
+})
 
-test('主模型侧 token 用量：咨询前后读宿主投影取增量，进结果与统计', async () => {
-  // 宿主的 sessionProjections.tokenUsage 是累计值；插件取咨询前后的差值。
-  let cumulative = { uncachedInputTokens: 1000, outputTokens: 100, cacheReadTokens: 5000, cacheWriteTokens: 0 }
-  const ctx = makeCtx({})
-  ctx.get = (key) => (key === 'sessionProjections'
-    ? { snapshot: () => ({ values: { tokenUsage: { ...cumulative } } }) }
-    : undefined)
-  ctx.llm.prepareCall = async config => ({
-    config: { ...config },
-    async *stream() {
-      // 咨询期间主模型又跑了一轮（投影累计值上升）。
-      cumulative = { uncachedInputTokens: 1500, outputTokens: 180, cacheReadTokens: 5000, cacheWriteTokens: 0 }
-      yield { type: 'text-delta', index: 0, text: ADVICE }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    },
-  })
+test('主模型侧 token 用量：从会话事件流累计（工具执行期间主模型暂停，故不能取前后差值）', async () => {
+  // 真实机制：主模型每轮结算时宿主写一条 assistant/message 事件，插件在
+  // session/event 上累计。工具执行期间主模型是暂停的，所以「咨询前后读累计
+  // 值取差值」恒为 0 —— 那是采样窗口的错误。
   const runtime = createRuntime()
-  const result = await createTool(ctx, { ...CONFIG, confirmBeforeSend: false }, runtime)
-    .execute({ phase: 'plan' }, exec())
-  assert.equal(result.status, 'ok')
-  assert.deepEqual(result.mainUsage, {
-    uncachedInputTokens: 500,
-    outputTokens: 80,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    billedInputTokens: 500,
-    totalTokens: 580,
-  })
-  const stat = runtime.globalStats()
+  const session = { id: 'session-1', header: { agentPreset: 'pilot', delegationDepth: 0, isSeeded: false } }
+  runtime.recordSessionEvent(session, {
+    seq: 1, type: 'assistant/message',
+    data: { turn: 1, step: 1, usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 5000, cacheWriteTokens: 0 } },
+  }, 2000)
+  runtime.recordSessionEvent(session, {
+    seq: 2, type: 'assistant/message',
+    data: { turn: 1, step: 2, usage: { inputTokens: 1500, outputTokens: 180, cacheReadTokens: 5000, cacheWriteTokens: 0 } },
+  }, 2000)
+  const stat = runtime.statsOf('session-1')
   assert.equal(stat.hasMainUsage, true)
-  assert.equal(stat.mainTotalTokens, 580)
-  assert.equal(stat.mainBilledInputTokens, 500)
-  assert.equal(stat.mainOutputTokens, 80)
+  assert.equal(stat.mainCalls, 2)
+  assert.equal(stat.mainBilledInputTokens, 2500 + 5000 + 5000)
+  assert.equal(stat.mainOutputTokens, 280)
+  assert.equal(stat.mainTotalTokens, 2500 + 5000 + 5000 + 280)
+  const global = runtime.globalStats()
+  assert.equal(global.hasMainUsage, true)
+  assert.equal(global.mainCalls, 2)
 })
 
-test('宿主没有 token 投影时不产生 mainUsage 字段（缺数据不等于零）', async () => {
-  const ctx = makeCtx({})
-  const result = await createTool(ctx, { ...CONFIG, confirmBeforeSend: false }, createRuntime())
-    .execute({ phase: 'plan' }, exec())
-  assert.equal(result.status, 'ok')
-  assert.equal(result.mainUsage, undefined)
-  assert.equal(Object.prototype.hasOwnProperty.call(result, 'mainUsage'), false)
-})
+test('没有主模型用量事件时不产生 mainUsage 字段（缺数据不等于零）', () => {
+  const runtime = createRuntime()
+  const session = { id: 'session-9', header: { agentPreset: 'pilot', delegationDepth: 0, isSeeded: false } }
+  runtime.recordSessionEvent(session, { seq: 1, type: 'user/message', data: { source: { kind: 'user' } } }, 2000)
+  const stat = runtime.statsOf('session-9')
+  assert.equal(stat.hasMainUsage, false)
+  assert.equal(stat.mainTotalTokens, 0)
+  assert.equal(runtime.globalStats().hasMainUsage, false)
 })

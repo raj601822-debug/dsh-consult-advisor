@@ -23,7 +23,6 @@ import { scanHighConfidenceSecrets } from './redaction.js'
 import { buildRefinementPrompt, readConfidence, shouldRefine } from './refinement.js'
 import { buildResult, OUTPUT_SCHEMA, renderResult } from './result.js'
 import { makePhaseSignal } from './runtime.js'
-import { diffMainUsage, readMainUsage } from './main-usage.js'
 
 /** 工具描述（模型可见；同时兼顾不转发系统提示词的桥接主模型）。 */
 const DESCRIPTION = [
@@ -316,11 +315,6 @@ export function createTool(
         if (runtime.inFlight >= config.maxConcurrentPerProfile) return buildResult('busy', { route })
         runtime.noteRequest(turnKey)
 
-        // 主模型侧用量：咨询前取一次累计值，结束后再取一次，差值就是这次
-        // 咨询期间主模型额外花掉的 token。读宿主的 sessionProjections 投影
-        // 是纯本地折叠运算，不产生 LLM 调用、不花 token。
-        const mainUsageBefore = readMainUsage(ctx, agent.session)
-
         const startedAt = Date.now()
         const requestToken = runtime.beginRequest()
         const requestWindow = makePhaseSignal([supersession], config.requestTimeoutMs, 'request')
@@ -413,8 +407,6 @@ export function createTool(
           : undefined
 
         const sanitizedUsage = response.usage === undefined ? undefined : sanitizeUsage(response.usage)
-        // 主模型侧用量：咨询期间的增量。读宿主投影是纯本地运算，不花 token。
-        const mainUsage = diffMainUsage(mainUsageBefore, readMainUsage(ctx, agent.session))
         runtime.recordAdvisorCall?.(sessionId, {
           status: 'ok',
           verdict: parsed.verdict,
@@ -422,7 +414,6 @@ export function createTool(
           durationMs,
           usage: sanitizedUsage,
           proactive: false,
-          ...(mainUsage === undefined ? {} : { mainUsage: mainUsage.delta, mainUsageReliable: mainUsage.reliable }),
         })
         void writeDiag('usage', {
           route,
@@ -432,7 +423,6 @@ export function createTool(
           verdict: parsed.verdict,
           durationMs,
           ...(sanitizedUsage === undefined ? {} : { usage: sanitizedUsage }),
-          ...(mainUsage === undefined ? {} : { mainUsage: mainUsage.delta }),
         })
 
         return buildResult('ok', {
@@ -444,7 +434,6 @@ export function createTool(
           route,
           durationMs,
           ...sanitizedUsage === undefined ? {} : { usage: sanitizedUsage },
-          ...(mainUsage === undefined ? {} : { mainUsage: mainUsage.delta }),
         })
       } finally {
         inboxCancels.dispose()

@@ -9,16 +9,22 @@
  *
  * 数字从哪来
  * ----------
- * 宿主已经把这个数算好了：`ctx.get('sessionProjections')` 的 `tokenUsage`
- * 投影，是宿主对会话内 `assistant/message` / `assistant/attempt` 事件的
- * `usage` 字段做的累加（dsh-token-meter 的 usage-projection）。
+ * 宿主把主模型每轮的用量写进了会话事件：`assistant/message` 事件的
+ * `data.usage`（dsh-session 的事件类型；`step/end` 不带 usage）。
+ * 插件本来就监听 `session/event`（见 index.js），所以从事件流里累计即可。
  *
- *   uncachedInputTokens / outputTokens / cacheReadTokens / cacheWriteTokens
+ *   inputTokens       未缓存输入
+ *   outputTokens      输出（含 reasoningTokens，不重复计）
+ *   cacheReadTokens   缓存读取
+ *   cacheWriteTokens  缓存写入
  *
- * 四个桶互斥；计费输入 = uncachedInput + cacheRead + cacheWrite。
- * `reasoningTokens` 已含在 outputTokens 内，不重复计。
+ * 四个计数互斥；计费输入 = input + cacheRead + cacheWrite。
  *
- * 读它是纯本地的（宿主侧一次折叠运算），**不产生任何 LLM 调用、不花 token**。
+ * 为什么不用「咨询前后取差值」
+ * ------------------------
+ * 工具执行期间主模型是**暂停**的：它等工具结果，不会产生
+ * `assistant/message` 事件。所以咨询前后读累计值，差值恒为 0 —— 那是
+ * 采样窗口的错误，不是「没花 token」。按事件累计才对。
  *
  * 与顾问侧统计的组合
  * ------------------
@@ -36,7 +42,192 @@ const USAGE_BUCKETS = Object.freeze([
 ])
 
 /**
- * 把宿主的 TokenUsageProjection 归一成插件内部的记账结构。
+ * 从事件的 stream 记录里取最后一个 usage chunk。
+ *
+ * 宿主自己的 token-meter 投影就是这么取的（dsh-token-meter/src/usage-projection.ts
+ * 的 `usageOf`：`lastAssistantStreamChunk(event.data.stream, 'usage')?.usage`），
+ * 因为 `assistant/attempt` 事件没有顶层 usage 字段，它只在 stream 里。
+ *
+ * @param {unknown} stream 事件的 `data.stream`。
+ * @returns {object|undefined} usage 对象。
+ */
+function usageFromStream(stream) {
+  if (!Array.isArray(stream)) return undefined
+  for (let index = stream.length - 1; index >= 0; index -= 1) {
+    const record = stream[index]
+    if (record === null || typeof record !== 'object') continue
+    if (record.type !== 'chunk') continue
+    const chunk = record.chunk
+    if (chunk === null || typeof chunk !== 'object') continue
+    if (chunk.type !== 'usage') continue
+    return chunk.usage
+  }
+  return undefined
+}
+
+/**
+ * 两个用量桶是否完全相同（与宿主的 bucketsEqual 一致）。
+ *
+ * @param {object} left 左桶。
+ * @param {object} right 右桶。
+ * @returns {boolean} 是否逐字段相同。
+ */
+function bucketsEqual(left, right) {
+  return left.uncachedInputTokens === right.uncachedInputTokens
+    && left.outputTokens === right.outputTokens
+    && left.cacheReadTokens === right.cacheReadTokens
+    && left.cacheWriteTokens === right.cacheWriteTokens
+}
+
+/**
+ * 主模型侧的用量折叠器。
+ *
+ * 语义与宿主自己的 token-meter 投影**完全一致**（dsh-token-meter/src/
+ * usage-projection.ts 的 `addReplacing`）：
+ *
+ *   - 同一 (turn, step) 再次出现 usage 时，**替换**上一次的值，而不是叠加；
+ *   - `llm/retry-started` 结束替换槽，使重试后的那次 attempt 重新计入。
+ *
+ * 为什么不能简单累加：一次被重试覆盖的尝试，它的用量已经被下一次尝试替换
+ * 了；再累加就会把同一段对话计两次。宿主用替换语义，插件必须一样，否则两边
+ * 的数对不上。
+ */
+export class MainUsageFolder {
+  constructor() {
+    /** 累计四桶。 */
+    this.totals = {
+      uncachedInputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      billedInputTokens: 0,
+      totalTokens: 0,
+    }
+    /** 已计入的调用次数（每次「结算」算一次，替换不计新的次数）。 */
+    this.calls = 0
+    /** 上一次计入的 (turn, step) 及其四桶，供替换用。 */
+    this.last = null
+  }
+
+  /**
+   * 折入一个会话事件。
+   *
+   * @param {object|undefined} event 会话事件。
+   * @returns {boolean} 本次事件是否计入了用量。
+   */
+  apply(event) {
+    if (event === null || event === undefined || typeof event !== 'object') return false
+    const type = event.type
+    // 重试开始：结束替换槽，让随后的 attempt 重新计入（与宿主一致）。
+    if (type === 'llm/retry-started') {
+      const retryTurn = event.data?.turn
+      const retryStep = event.data?.step
+      if (this.last !== null && retryTurn !== undefined && retryStep !== undefined
+        && this.last.turn === retryTurn
+        && this.last.step === retryStep) {
+        this.last = null
+      }
+      return false
+    }
+    if (type !== 'assistant/message' && type !== 'assistant/attempt') return false
+    const usage = mainUsageOfEvent(event)
+    if (usage === undefined) return false
+    const turn = event.data?.turn
+    const step = event.data?.step
+    // 替换只适用于「同一个 (turn, step) 的二次结算」。缺少 turn/step 时
+    // 无法判定是不是同一次，只能各自计入，不能替换（否则两段互不相干的
+    // 用量会互相顶掉）。
+    const sameSlot = turn !== undefined && step !== undefined
+      && this.last !== null && this.last.turn === turn && this.last.step === step
+    const previous = sameSlot ? this.last.buckets : undefined
+    // 同一 (turn, step) 的第二次结算若四桶完全相同，说明是同一份用量的
+    // 重复投递，跳过（与宿主一致）。
+    if (previous !== undefined && bucketsEqual(previous, usage)) return false
+    // 同一 (turn, step) 的第二次结算替换上一次；否则叠加。
+    this.totals.uncachedInputTokens += usage.uncachedInputTokens - (previous?.uncachedInputTokens ?? 0)
+    this.totals.outputTokens += usage.outputTokens - (previous?.outputTokens ?? 0)
+    this.totals.cacheReadTokens += usage.cacheReadTokens - (previous?.cacheReadTokens ?? 0)
+    this.totals.cacheWriteTokens += usage.cacheWriteTokens - (previous?.cacheWriteTokens ?? 0)
+    this.totals.billedInputTokens = this.totals.uncachedInputTokens
+      + this.totals.cacheReadTokens
+      + this.totals.cacheWriteTokens
+    this.totals.totalTokens = this.totals.billedInputTokens + this.totals.outputTokens
+    if (previous === undefined) this.calls += 1
+    this.last = {
+      turn,
+      step,
+      buckets: {
+        uncachedInputTokens: usage.uncachedInputTokens,
+        outputTokens: usage.outputTokens,
+        cacheReadTokens: usage.cacheReadTokens,
+        cacheWriteTokens: usage.cacheWriteTokens,
+        billedInputTokens: usage.billedInputTokens,
+        totalTokens: usage.totalTokens,
+      },
+    }
+    return true
+  }
+
+  /**
+   * 当前的累计用量快照。
+   *
+   * @returns {{mainCalls: number, mainBilledInputTokens: number, mainOutputTokens: number, mainCacheReadTokens: number, mainCacheWriteTokens: number, mainTotalTokens: number, hasMainUsage: boolean}}
+   */
+  snapshot() {
+    return {
+      mainCalls: this.calls,
+      mainBilledInputTokens: this.totals.billedInputTokens,
+      mainOutputTokens: this.totals.outputTokens,
+      mainCacheReadTokens: this.totals.cacheReadTokens,
+      mainCacheWriteTokens: this.totals.cacheWriteTokens,
+      mainTotalTokens: this.totals.totalTokens,
+      hasMainUsage: this.calls > 0,
+    }
+  }
+}
+
+/**
+ * 把一条会话事件里的主模型 usage 归一成记账结构。
+ *
+ * 认两个事件：`assistant/message`（主模型正常结算）与 `assistant/attempt`
+ * （没有可见消息的一次尝试，例如重试）。
+ *
+ * usage 的取法与宿主一致：`assistant/message` 顶层带 `usage` 时用它，否则
+ * 回退到 `data.stream` 里最后一个 usage chunk（`assistant/attempt` 只有
+ * stream 里那一份）。取法与宿主不同会导致同一份用量被重复计或漏计。
+ *
+ * @param {object|undefined} event 会话事件。
+ * @returns {{uncachedInputTokens: number, outputTokens: number, cacheReadTokens: number, cacheWriteTokens: number, billedInputTokens: number, totalTokens: number}|undefined}
+ */
+export function mainUsageOfEvent(event) {
+  if (event === null || event === undefined || typeof event !== 'object') return undefined
+  const type = event.type
+  if (type !== 'assistant/message' && type !== 'assistant/attempt') return undefined
+  const usage = event.data?.usage ?? usageFromStream(event.data?.stream)
+  if (usage === null || usage === undefined || typeof usage !== 'object') return undefined
+  const read = (key) => {
+    const value = usage[key]
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
+  }
+  const uncachedInputTokens = read('inputTokens')
+  const outputTokens = read('outputTokens')
+  const cacheReadTokens = read('cacheReadTokens')
+  const cacheWriteTokens = read('cacheWriteTokens')
+  const billedInputTokens = uncachedInputTokens + cacheReadTokens + cacheWriteTokens
+  const totalTokens = billedInputTokens + outputTokens
+  if (totalTokens === 0) return undefined
+  return {
+    uncachedInputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    billedInputTokens,
+    totalTokens,
+  }
+}
+
+/**
+ * 把宿主投影的 TokenUsageProjection 归一成插件内部的记账结构。
  *
  * @param {unknown} projection `sessionProjections` 的 tokenUsage 投影。
  * @returns {{uncachedInputTokens: number, outputTokens: number, cacheReadTokens: number, cacheWriteTokens: number, billedInputTokens: number, totalTokens: number}|undefined}
