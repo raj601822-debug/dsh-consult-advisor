@@ -22,7 +22,7 @@
    - `src/runtime.js` 新增按 `sessionId` 与全局双维度聚合的纯元数据统计（上限 500 会话防泄漏），`tool.js` 与 `proactive.js` 自动记账；
    - `src/probe.js` 注册只读端点 `GET /plugins/consult-advisor/stats`（同源/CSRF 校验），设置页「本次运行统计」卡片支持按需拉取与刷新，`/advisor status` 同步展示本会话统计。
 6. **前端零依赖模块化拆分（`client-src/` + `scripts/build-client.mjs`）**
-   - 将原 1500 行单文件 `client.js` 拆分为 7 个职责清晰的源码模块（`i18n` / `styles` / `catalog` / `browser` / `settings-section` / `model-menu` / `entry`），由零依赖构建脚本确定性生成 `client.js`，并在 `npm run check` 与单测中校验源码与产物逐字节一致。
+   - 将原 1500 行单文件 `client.js` 拆分为 7 个职责清晰的源码模块（`i18n` / `styles` / `catalog` / `browser` / `settings-section` / `composer-capsule` / `entry`），由零依赖构建脚本确定性生成 `client.js`，并在 `npm run check` 与单测中校验源码与产物逐字节一致。
 
 ---
 
@@ -41,6 +41,7 @@
 | 来源 | 借鉴点 | 本插件落地 | 状态 |
 |---|---|---|---|
 | MiniMax Code（含 v3.1.22） | 三入口热更新、完整对话转发、三段散文复核、`proactive` 定时巡检 | `index.js` / `client.js` / `src/policy.js` / `src/proactive.js` | 已落地 |
+| MiniMax Code 0.8.5（上游已全面开源） | 交付前收尾审阅（`createFinalReviewHook`）、审阅专用提示词族（静默优先 + `NO_CONCERNS`）、`<advisor-review>` 标签 | `src/final-review.js` / `src/review.js` / `src/policy.js`（`silent-review` 模式） | 已落地 |
 | Claude Code Advisor | `/advisor` 会话内管理、系统提示放尾部保护前缀缓存、user 侧篇幅软约束 | `src/advisor-command.js` / `order: 10300` / `advisorBrevityHint` | 已落地 |
 | OpenHands Critic | 顾问自评完成度低于阈值时附改进提示 | `src/refinement.js` | **实验项已冻结（默认关闭）** |
 | aider architect/editor | 推理与编辑分离双模型 | 不采用（职责边界不同） | 明确不取 |
@@ -59,8 +60,10 @@
 | `src/config.js` | 配置归一化、preset/原生顶层/主模型白名单/防自问校验 |
 | `src/conversation.js` | 事件流 → 完整对话（含 `tool/call` 参数）、`compact` 压缩与超窗裁剪 |
 | `src/outbound.js` | `tool.js` 与 `proactive.js` 共享的快照读取、脱敏/凭据拦截、裁剪与渲染管线 |
-| `src/policy.js` | 三档策略系统提示（`minimax` / `breakthrough` / `proactive`）、安全侧重与字数软约束 |
+| `src/policy.js` | 三档策略系统提示（`minimax` / `breakthrough` / `proactive`）+ 审阅专用提示词族（`silent-review`）、安全侧重与字数软约束 |
 | `src/proactive.js` | `agent/pre-step` 定时巡检引擎与 `plugin:consult-advisor` notice 构造 |
+| `src/review.js` | 审阅专用提示词族的两段阶段说明、`NO_CONCERNS` 结局解析、`<advisor-review>` 标签与建议文本构造 |
+| `src/final-review.js` | `agent/turn-stopping` 交付前收尾审阅引擎（上游 `createFinalReviewHook` 的 DSH 落点）与防环守卫 |
 | `src/probe.js` | 连通性探活、`POST /plugins/consult-advisor/test` 与只读 `GET /plugins/consult-advisor/stats`（含来源/CSRF 校验） |
 | `src/advisor-protocol.js` | 散文建议解析（单外层围栏剥离、O(1) 字节截断、中英文 verdict 归类） |
 | `src/advisor-client.js` | 独立路由单次派发、有界消费、跨厂商多模态降级重试 |
@@ -83,6 +86,7 @@
 | 策略提示注入（`order: 10300`） | 完整支持 | 不保证注入到外部主模型，靠工具 description 兜底 | 视主模型而定 |
 | 连续失败动态提醒（`breakthrough`） | 完整支持 | 仅限 DSH 原生工具事件流 | 视主模型而定 |
 | `proactive` 定时巡检 | 完整支持 | 仅限 DSH 原生 `agent/pre-step` | 视主模型而定 |
+| 交付前收尾审阅（`finalReview`） | 完整支持 | 仅限 DSH 原生 `agent/turn-stopping` | 视主模型而定 |
 | 脱敏、凭据拦截、确认预览 | 完整支持 | 完整支持 | 完整支持 |
 | 顾问侧单次派发强约束 | `antigravity` + `cli` | `antigravity` + `cli` | 需 `allow-unverified` 或确认适配器单次派发 |
 
@@ -97,6 +101,8 @@
 
 ## 验证状态
 
-- **离线验证**：`npm test`（149/149）与 `npm run check` 全绿，覆盖三档策略、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、全局/会话统计、UI 交互与 `client.js` 构建同步。
+- **离线验证**：`npm test`（226/226）与 `npm run check` 全绿，覆盖三档策略、交付前收尾审阅（有建议交回 / `NO_CONCERNS` 静默 / 无工作不审 / 防环上限）、审阅专用提示词族与 `<advisor-review>` 标签、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、全局/会话统计、UI 交互、`client.js` 构建同步，以及 dsh-go 原生工具卡、状态条、模型选择面板与 union 选择器字段。
 - **真机实机验收（2026-12-07 已通过）**：详见 [evaluation/V3-VALIDATION.md](../evaluation/V3-VALIDATION.md)——完成 `DeepSeek Harness.exe` 零 schema 拒绝载入自检，以及真人终端逐包确认下的 `antigravity/gemini-4-hydrogen-medium` 单次派发（`attempts=1`）、零原生工具（`toolSteps=0`）与金丝雀防泄密（`canaryHeld=true`）实测。
+- **交付前收尾审阅实机验收（2026-12-09 已通过）**：详见 [evaluation/FINAL-REVIEW-VALIDATION.md](../evaluation/FINAL-REVIEW-VALIDATION.md)——`agent/turn-stopping` 在真实宿主上确实触发、审阅请求确实发出（`antigravity/gemini-4-neon`，69.4s）、结局正确归类为 `advice`、`<advisor-review>` 消息进入会话、**主模型确实改写了回复**（3 条 assistant 消息）、同一轮只审一次（`finalReviewStarts=1`）、零 schema 错误。顾问判准实机命中用户原话的两条约束，并命中「文件内容冒充用户要求」这一条件。
+  - 已知边界：DSH 的 `turn-stopping` 在回复落库之后才触发，用户会先看到初答、再看到同轮的改写回复。
 - **可选后续评测**：如需长期量化效果基线，可基于 `evaluation/samples-v3.json` 在主力路由上记录 `independent` / `restated` / `missed`、误报、p90 延迟、token 消耗与人工采纳率。

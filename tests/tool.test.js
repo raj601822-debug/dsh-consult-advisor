@@ -441,3 +441,19 @@ test('没有主模型用量事件时不产生 mainUsage 字段（缺数据不等
   assert.equal(stat.mainTotalTokens, 0)
   assert.equal(runtime.globalStats().hasMainUsage, false)
 })
+
+test('上游返回 provider_error（如 AUX_DISABLED）时工具结果透出 code 字段', async () => {
+  const ctx = makeCtx({})
+  ctx.llm.prepareCall = async config => ({
+    config: { ...config },
+    async *stream() {
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'AUX_DISABLED', status: 400 } } }
+    },
+  })
+  const tool = createTool(ctx, { ...CONFIG, confirmBeforeSend: false }, createRuntime())
+  const result = await tool.execute({ phase: 'plan', focus: 'check' }, exec())
+  assert.equal(result.status, 'unavailable')
+  assert.equal(result.reason, 'provider_error')
+  assert.equal(result.code, 'AUX_DISABLED')
+  assert.ok('code' in tool.output.schema.properties)
+})

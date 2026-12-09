@@ -10,7 +10,7 @@ This is the DSH advisor-mode plugin: pair any two models as a main model plus an
 git clone https://github.com/raj601822-debug/dsh-consult-advisor.git
 cd dsh-consult-advisor
 npm install          # devDependencies only; runtime has no third-party dependencies
-npm test             # 149 offline unit tests
+npm test             # 226 offline unit tests
 npm run check        # client bundle sync check + syntax checks
 npm run build:client # regenerate client.js after editing client-src/
 ```

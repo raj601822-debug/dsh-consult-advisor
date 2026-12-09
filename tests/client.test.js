@@ -255,31 +255,45 @@ test('scope.effect 不会把刚拿到的 form/remote/locale 句柄立即清成 n
 
   mod.apply(ctx)
 
-  const menuReg = registrations.find(r => r.meta.name === 'conversation.input.model.options')
-  assert.ok(menuReg, 'should register conversation.input.model.options')
+  assert.equal(registrations.find(r => r.meta.name === 'conversation.input.model.options'), undefined, '不再挤占主模型选择菜单')
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  assert.ok(capsuleReg, 'should register conversation.input.right')
 
-  let dismissed = 0
-  let tree = harness.render(menuReg.component, { locked: false, dismiss: () => { dismissed += 1 } })
-  const rowTexts = collectText(tree)
-  assert.ok(rowTexts.includes('gemini-4-hydrogen-medium'), `expected current model in caption, got ${JSON.stringify(rowTexts)}`)
+  let tree = harness.render(capsuleReg.component, { locked: false, sessionId: 'sess-1' })
+  await flush()
+  tree = harness.rerender()
+  const capsuleBtn = findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0]
+  assert.ok(capsuleBtn, 'should render ca-capsule trigger button')
+  assert.equal(capsuleBtn.props['data-state'], 'on')
+  assert.ok(findNodes(capsuleBtn, n => n.props?.className === 'ca-capsuleCaret').length === 1, 'should render dsh-image-gen aligned caret')
+  const rowTexts = collectText(capsuleBtn)
+  assert.ok(rowTexts.some(text => text.includes('gemini-4-hydrogen-medium')), `expected current model in capsule, got ${JSON.stringify(rowTexts)}`)
   assert.ok(!rowTexts.includes('未开启'), 'should not show 未开启 when enabled=true')
 
-  // 点击展开顾问模型列表。
-  const toggleBtn = findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-menuRow')[0]
-  toggleBtn.props.onClick()
+  // 点击胶囊打开悬浮控制面板。
+  capsuleBtn.props.onClick()
   tree = harness.rerender()
   await flush()
   tree = harness.rerender()
 
+  assert.equal(tree.props['data-advisor-open'], 'true')
+  const pop = findNodes(tree, n => n.props?.['data-advisor-popover'] === 'true')[0]
+  assert.ok(pop, 'should render advisor control popover')
+  const switchBtns = findNodes(pop, n => n.type === 'button' && n.props?.role === 'switch')
+  assert.equal(switchBtns.length, 1, 'open popover should expose a single switch in header')
+  assert.equal(switchBtns[0].props['aria-label'], '关闭顾问')
+
+  // 点「更换」钻入模型选择器。
+  const pickModelBtn = findNodes(pop, n => n.type === 'button' && n.props?.['data-action'] === 'capsule-pick-model')[0]
+  assert.ok(pickModelBtn)
+  pickModelBtn.props.onClick()
+  tree = harness.rerender()
+
   const panelTexts = collectText(tree)
-  assert.equal(tree.props['data-advisor-open'], 'true', '展开时应打上 data-advisor-open 标记以隐藏上级菜单项')
-  assert.ok(panelTexts.includes('顾问设置'))
+  assert.ok(panelTexts.includes('选择顾问模型'))
   assert.ok(panelTexts.includes('Gemini 4 Hydrogen'), `expected default provider model in panel, got ${JSON.stringify(panelTexts)}`)
   assert.ok(!panelTexts.includes('DeepSeek V4.1'), 'other provider models stay hidden until tab switched or searched')
   assert.ok(!panelTexts.includes('没有可用的模型目录。'), 'should not show empty catalog message when catalog has models')
-  const switchBtns = findNodes(tree, n => n.type === 'button' && n.props?.role === 'switch')
-  assert.equal(switchBtns.length, 1, 'open panel should expose a single switch in header')
-  assert.equal(switchBtns[0].props['aria-label'], '关闭顾问')
 
   // 点击横向来源标签切到 DeepSeek。
   const tabs = findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-menuTab')
@@ -289,20 +303,22 @@ test('scope.effect 不会把刚拿到的 form/remote/locale 句柄立即清成 n
   tree = harness.rerender()
   assert.ok(collectText(tree).includes('DeepSeek V4.1'))
 
-  // 点击选择第二个模型。
+  // 点击选择第二个模型，同步写入 provider + model + route + enabled 并返回主面板。
   const modelBtns = findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-menuItem')
   const deepseekBtn = modelBtns.find(b => collectText(b).includes('DeepSeek V4.1'))
   assert.ok(deepseekBtn, 'DeepSeek V4.1 button should exist')
   deepseekBtn.props.onClick()
   await flush()
+  tree = harness.rerender()
 
   assert.equal(mutates.length, 1)
   assert.deepEqual(JSON.parse(JSON.stringify(mutates[0])), [
     { op: 'set', path: ['provider'], value: 'deepseek' },
     { op: 'set', path: ['model'], value: 'deepseek-chat' },
+    { op: 'set', path: ['route'], value: 'deepseek/deepseek-chat' },
     { op: 'set', path: ['enabled'], value: true },
   ])
-  assert.equal(dismissed, 1)
+  assert.ok(findNodes(tree, n => n.props?.['data-pane'] === 'home').length === 1, '选完模型应切回胶囊快捷面板')
 
   // 设置页同样能读到配置与模型列表（点击「更换模型」展开统一搜索分组选择器）。
   harness.unmount()
@@ -345,11 +361,13 @@ test('slots 先于 configForms/remote 就绪时，晚到服务仍能驱动模型
 
   mod.apply(ctx)
 
-  const menuReg = registrations.find(r => r.meta.name === 'conversation.input.model.options')
-  let tree = harness.render(menuReg.component, { locked: false, dismiss: () => {} })
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  let tree = harness.render(capsuleReg.component, { locked: false })
 
-  // 先点开面板（此时 remote 还没就绪）。
-  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-menuRow')[0].props.onClick()
+  // 先点开胶囊再进模型选择器（此时 remote 还没就绪）。
+  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0].props.onClick()
+  tree = harness.rerender()
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'capsule-pick-model')[0].props.onClick()
   tree = harness.rerender()
   assert.ok(collectText(tree).includes('读取中…'))
 
@@ -413,9 +431,11 @@ test('modelCatalog 返回错误时显示读取失败而非空目录', async () =
 
   mod.apply(ctx)
 
-  const menuReg = registrations.find(r => r.meta.name === 'conversation.input.model.options')
-  let tree = harness.render(menuReg.component, { locked: false, dismiss: () => {} })
-  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-menuRow')[0].props.onClick()
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  let tree = harness.render(capsuleReg.component, { locked: false })
+  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0].props.onClick()
+  tree = harness.rerender()
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'capsule-pick-model')[0].props.onClick()
   tree = harness.rerender()
   await flush()
   tree = harness.rerender()
@@ -427,7 +447,7 @@ test('modelCatalog 返回错误时显示读取失败而非空目录', async () =
   ctx.dispose()
 })
 
-test('模型菜单在未开启时展开展示一次性提示，子代理会话中隐藏', async () => {
+test('胶囊面板在未开启时展示一次性提示，子代理会话中隐藏', async () => {
   const harness = createReactHarness()
   const mod = loadClientModule(harness.react)
   const ctx = createCordisLikeCtx()
@@ -452,24 +472,22 @@ test('模型菜单在未开启时展开展示一次性提示，子代理会话�
   })
 
   mod.apply(ctx)
-  const menuReg = registrations.find(r => r.meta.name === 'conversation.input.model.options')
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
 
   // 子代理会话返回 null。
-  const subTree = harness.render(menuReg.component, {
+  const subTree = harness.render(capsuleReg.component, {
     locked: false,
-    dismiss: () => {},
     useSession: sel => sel({ subagent: { id: 'child-1' } }),
   })
   assert.equal(subTree, null)
   harness.unmount()
 
-  // 顶层会话未开启时展开应看到提示文字。
-  let tree = harness.render(menuReg.component, {
+  // 顶层会话未开启且未选模型时打开胶囊应看到提示文字。
+  let tree = harness.render(capsuleReg.component, {
     locked: false,
-    dismiss: () => {},
     useSession: sel => sel({ subagent: null }),
   })
-  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-menuRow')[0].props.onClick()
+  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0].props.onClick()
   tree = harness.rerender()
   assert.ok(collectText(tree).some(t => t.includes('工具结果')))
 
@@ -477,7 +495,7 @@ test('模型菜单在未开启时展开展示一次性提示，子代理会话�
   ctx.dispose()
 })
 
-test('模型菜单支持按提供方分组、搜索过滤、选择思考深度，且关闭态与设置页同步', async () => {
+test('胶囊面板支持按提供方分组、搜索过滤、思考深度、策略与生效范围切换', async () => {
   const harness = createReactHarness()
   const mod = loadClientModule(harness.react)
   const ctx = createCordisLikeCtx()
@@ -562,18 +580,39 @@ test('模型菜单支持按提供方分组、搜索过滤、选择思考深度�
   assert.equal(effortOffPills[0].props.disabled, true)
   harness.unmount()
 
-  // 2. 在模型菜单开启并选择思考深度、搜索模型。
+  // 2. 在对话框胶囊打开悬浮面板，切换思考深度、策略、搜索并选模型。
   formState.enabled = true
-  const menuReg = registrations.find(r => r.meta.name === 'conversation.input.model.options')
-  let menuTree = harness.render(menuReg.component, { locked: false, dismiss: () => {} })
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  let menuTree = harness.render(capsuleReg.component, { locked: false, sessionId: 'sess-2' })
   await flush()
-  findNodes(menuTree, n => n.type === 'button' && n.props?.className === 'ca-menuRow')[0].props.onClick()
+  menuTree = harness.rerender()
+  findNodes(menuTree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0].props.onClick()
   menuTree = harness.rerender()
   await flush()
   menuTree = harness.rerender()
 
-  // 展开后顶部显示“顾问设置”，且默认只展开当前来源（WorkBuddy Global）的模型，横向标签含 Antigravity 与全部。
+  // 首页展示「顾问设置」、思考深度胶囊只列出 Hy4 flash 支持的默认/Low/High。
   assert.ok(collectText(menuTree).includes('顾问设置'))
+  const effortPills = findNodes(menuTree, n => n.type === 'button' && n.props?.className === 'ca-menuEffortPill' && !n.props?.['data-step-preset'])
+  assert.deepEqual(effortPills.map(p => collectText(p)[0]), ['默认', 'Low', 'High'])
+  effortPills[1].props.onClick()
+  await flush()
+  menuTree = harness.rerender()
+  assert.equal(formState.reasoningEffort, 'low')
+
+  // 切换协作模式为定时巡检并点选 15 步。
+  findNodes(menuTree, n => n.type === 'button' && n.props?.['data-menu-strategy'] === 'proactive')[0].props.onClick()
+  await flush()
+  menuTree = harness.rerender()
+  assert.equal(formState.strategy, 'proactive')
+  findNodes(menuTree, n => n.type === 'button' && n.props?.['data-step-preset'] === '15')[0].props.onClick()
+  await flush()
+  menuTree = harness.rerender()
+  assert.equal(formState.reviewEverySteps, 15)
+
+  // 点「更换」钻入模型选择器：默认只展开当前来源（WorkBuddy Global），横向标签含 Antigravity 与全部。
+  findNodes(menuTree, n => n.type === 'button' && n.props?.['data-action'] === 'capsule-pick-model')[0].props.onClick()
+  menuTree = harness.rerender()
   assert.equal(findNodes(menuTree, n => n.props?.className === 'ca-menuList').length, 1)
   const tabs = findNodes(menuTree, n => n.type === 'button' && n.props?.className === 'ca-menuTab')
   assert.deepEqual(tabs.map(tab => collectText(tab)[0]), ['WorkBuddy Global', 'Antigravity', '全部'])
@@ -619,18 +658,6 @@ test('模型菜单支持按提供方分组、搜索过滤、选择思考深度�
   })
   assert.equal(stepTarget.scrollLeft, 130)
 
-  // 切回 WorkBuddy Global 或直接搜全局。
-  tabs[0].props.onClick()
-  menuTree = harness.rerender()
-
-  // 思考深度胶囊只列出 Hy4 flash 支持的默认/Low/High（排除策略胶囊）。
-  const effortPills = findNodes(menuTree, n => n.type === 'button' && n.props?.className === 'ca-menuEffortPill' && !n.props?.['data-menu-strategy'])
-  assert.deepEqual(effortPills.map(p => collectText(p)[0]), ['默认', 'Low', 'High'])
-  effortPills[1].props.onClick()
-  await flush()
-  menuTree = harness.rerender()
-  assert.equal(formState.reasoningEffort, 'low')
-
   // 搜索框过滤模型。
   const searchInput = findNodes(menuTree, n => n.type === 'input' && n.props?.className === 'ca-menuSearch')[0]
   assert.ok(searchInput, '超过 4 个模型时应渲染搜索框')
@@ -655,10 +682,9 @@ test('模型菜单支持按提供方分组、搜索过滤、选择思考深度�
   menuTree = harness.rerender()
   assert.equal(findNodes(menuTree, n => n.type === 'button' && n.props?.className === 'ca-menuSearchClear').length, 0)
 
-  // 收起回到主菜单一级行后，右侧开关仍可直接一键开启，不需再点进二级面板。
-  findNodes(menuTree, n => n.type === 'button' && n.props?.className === 'ca-menuRow')[0].props.onClick()
+  // 点「返回」回首页后，右侧开关仍可直接一键开启。
+  findNodes(menuTree, n => n.type === 'button' && n.props?.['data-action'] === 'capsule-back')[0].props.onClick()
   menuTree = harness.rerender()
-  assert.equal(menuTree.props['data-advisor-open'], 'false')
   const rootSwitch = findNodes(menuTree, n => n.type === 'button' && n.props?.role === 'switch')[0]
   assert.ok(rootSwitch)
   assert.equal(rootSwitch.props['aria-checked'], false)
@@ -935,6 +961,307 @@ test('设置页本次运行统计面板支持按需加载、刷新与降级，�
   await flush()
   tree = harness.rerender()
   assert.equal(findNodes(tree, n => n.props?.['data-proactive-steps'] === 'true').length, 0)
+
+  harness.unmount()
+  ctx.dispose()
+})
+
+test('胶囊浮层支持就地测活（含 AUX_DISABLED 提示）、主模型白名单多选与本会话统计摘要', async () => {
+  const harness = createReactHarness()
+  const fetchCalls = []
+  const fakeFetch = async (url, init) => {
+    fetchCalls.push({ url, method: init?.method || 'GET' })
+    if (url.includes('/plugins/consult-advisor/test')) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            ok: false,
+            status: 'unavailable',
+            route: 'antigravity/gemini-4-hydrogen',
+            durationMs: 4,
+            reason: 'provider_error',
+            code: 'AUX_DISABLED',
+          }
+        },
+      }
+    }
+    if (url.includes('/plugins/consult-advisor/stats')) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            ok: true,
+            session: { totalCalls: 2, totalDurationMs: 6000, totalTokens: 1200 },
+          }
+        },
+      }
+    }
+    return { ok: false, status: 404, async json() { return {} } }
+  }
+  const mod = loadClientModule(harness.react, { fetch: fakeFetch })
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+  const formState = {
+    enabled: true,
+    provider: 'antigravity',
+    model: 'gemini-4-hydrogen',
+    reasoningEffort: '',
+    strategy: 'minimax',
+    scope: 'all',
+    mainModels: [],
+  }
+  const listeners = new Set()
+  ctx.provide('configForms', {
+    get: () => ({
+      getSnapshot: () => ({ status: 'ready', writable: true, value: { ...formState } }),
+      subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      async mutate(ops) {
+        for (const op of ops) formState[op.path[0]] = op.value
+        listeners.forEach(fn => fn())
+        return true
+      },
+    }),
+  })
+  ctx.provide('remote', {
+    session: {
+      async modelCatalog() {
+        return {
+          ok: true,
+          value: {
+            groups: [
+              { id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }] },
+              { id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek V4.1' }] },
+            ],
+          },
+        }
+      },
+    },
+  })
+  ctx.provide('remote.session', {})
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+  mod.apply(ctx)
+
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  let tree = harness.render(capsuleReg.component, { locked: false, sessionId: 'sess-chat-1' })
+  await flush()
+  tree = harness.rerender()
+
+  // 未点开时不拉 stats。
+  assert.equal(fetchCalls.filter(c => c.url.includes('/stats')).length, 0)
+
+  // 点开胶囊：拉取本会话统计并在页脚显示。
+  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0].props.onClick()
+  tree = harness.rerender()
+  await flush()
+  tree = harness.rerender()
+  assert.ok(fetchCalls.some(c => c.url.includes('/plugins/consult-advisor/stats?sessionId=sess-chat-1')))
+  const footer = findNodes(tree, n => n.props?.['data-capsule-stats'] === 'true')[0]
+  assert.ok(footer)
+  assert.ok(collectText(footer).join(' ').includes('本会话 2 次'))
+
+  // 就地点击「测活」触发 AUX_DISABLED 并展示明确引导文案。
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'capsule-test')[0].props.onClick()
+  await flush()
+  tree = harness.rerender()
+  const probeEl = findNodes(tree, n => n.props?.['data-probe-status'] === 'fail')[0]
+  assert.ok(probeEl)
+  assert.ok(collectText(probeEl).join(' ').includes('AUX_DISABLED'))
+  assert.ok(collectText(probeEl).join(' ').includes('allowAuxiliary'))
+
+  // 切到「仅指定」，自动进入主模型多选面板并勾选 DeepSeek V4.1。
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-capsule-scope'] === 'selected')[0].props.onClick()
+  await flush()
+  tree = harness.rerender()
+  assert.equal(formState.scope, 'selected')
+  assert.ok(findNodes(tree, n => n.props?.['data-pane'] === 'main-models').length === 1)
+  const dsTab = findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-menuTab')
+    .find(b => collectText(b).includes('DeepSeek'))
+  dsTab.props.onClick()
+  tree = harness.rerender()
+  const dsItem = findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-menuItem')
+    .find(b => collectText(b).includes('DeepSeek V4.1'))
+  dsItem.props.onClick()
+  await flush()
+  assert.deepEqual(JSON.parse(JSON.stringify(formState.mainModels)), ['deepseek-official/deepseek-chat'])
+
+  harness.unmount()
+  ctx.dispose()
+})
+
+test('交付前审阅节点定义：仅独占认领自己的 <advisor-review> 消息，不误伤普通消息或巡检 notice', () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const rr = mod.__reviewRow
+  assert.ok(rr)
+
+  const def = rr.createAdvisorReviewDefinition()
+  assert.equal(def.kind, 'advisor-review')
+  assert.equal(def.target, 'chat')
+
+  const finalReviewEvent = {
+    seq: 12,
+    time: 1700000000000,
+    type: 'user/message',
+    surfaceOp: 'append',
+    data: {
+      id: 'rev-1',
+      role: 'user',
+      source: {
+        kind: 'plugin:consult-advisor',
+        form: 'notice',
+        summary: 'Advisor final review (route=antigravity/gemini-4-neon, outcome=advice)',
+      },
+      content: [{
+        type: 'text',
+        text: '<advisor-review>\nPreamble\n\n<advice>\nUse data from report.md.\nKeep reply to one sentence.\n</advice>\n</advisor-review>',
+      }],
+    },
+  }
+
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(def.match(finalReviewEvent))),
+    { id: 'rev-1', role: 'start', exclusive: true },
+  )
+
+  // 绝不认领普通用户消息、巡检 notice、replace 事件或其他插件来源。
+  assert.equal(def.match({
+    ...finalReviewEvent,
+    data: { ...finalReviewEvent.data, source: { kind: 'user' } },
+  }), null)
+  assert.equal(def.match({
+    ...finalReviewEvent,
+    surfaceOp: { op: 'replace', range: { fromSeq: 1, toSeq: 10 } },
+  }), null)
+  assert.equal(def.match({
+    ...finalReviewEvent,
+    data: {
+      ...finalReviewEvent.data,
+      content: [{ type: 'text', text: '[Advisor reviewed · proactive check (step 10)]\n\nCheck X' }],
+    },
+  }), null)
+  assert.equal(def.match({
+    ...finalReviewEvent,
+    type: 'assistant/message',
+  }), null)
+
+  const loc = { kind: 'step', turn: { turn: 1 }, step: { step: 2 } }
+  const state = def.start(null, { event: finalReviewEvent, role: 'start', location: loc })
+  assert.equal(state.route, 'antigravity/gemini-4-neon')
+  assert.equal(state.outcome, 'advice')
+  assert.equal(state.advice, 'Use data from report.md.\nKeep reply to one sentence.')
+
+  const node = def.buildViewNode({
+    key: '14:advisor-reviewrev-1',
+    id: 'rev-1',
+    state,
+    start: { event: finalReviewEvent, role: 'start', location: loc },
+    matches: [{ event: finalReviewEvent, role: 'start', location: loc }],
+  })
+  assert.equal(node.kind, 'advisor-review')
+  assert.equal(node.target, 'chat')
+  assert.equal(node.anchorSeq, 12)
+  assert.equal(node.visibility, 'visible')
+  // 折叠行必须站在回合过程折叠区之外（groupTree 'turn'），
+  // 否则会被宿主并进「已调用工具」那一组过程折叠，折叠状态下整行不可见。
+  assert.equal(node.groupTree, 'turn')
+  assert.equal(node.data.advice, 'Use data from report.md.\nKeep reply to one sentence.')
+})
+
+test('交付前审阅 UI：注册 AdvisorReviewRow 与 turnTail 修订尾注，可展开查看建议', async () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const ctx = createCordisLikeCtx()
+  const registeredDefs = []
+  const registrations = []
+
+  ctx.provide('locale', {
+    getSnapshot: () => ({ active: 'zh-CN' }),
+    subscribe: () => () => {},
+  })
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+  ctx.provide('uiConversation', {
+    events: {
+      register: def => { registeredDefs.push(def); return () => {} },
+    },
+  })
+
+  mod.apply(ctx)
+
+  assert.equal(registeredDefs.length, 1)
+  assert.equal(registeredDefs[0].kind, 'advisor-review')
+  const nodeReg = registrations.find(r => r.meta.name === 'conversation.chat.node' && r.meta.key === 'advisor-review')
+  const tailReg = registrations.find(r => r.meta.name === 'conversation.chat.turnTail' && r.meta.id === 'consult-advisor')
+  assert.ok(nodeReg, '应注册 advisor-review 节点渲染器')
+  assert.ok(tailReg, '应注册 consult-advisor turnTail 条目')
+
+  const reviewNode = {
+    key: 'node-rev-1',
+    kind: 'advisor-review',
+    anchorSeq: 12,
+    data: {
+      id: 'rev-1',
+      seq: 12,
+      time: 1700000000000,
+      route: 'antigravity/gemini-4-neon',
+      outcome: 'advice',
+      summary: 'Advisor final review (route=antigravity/gemini-4-neon, outcome=advice)',
+      advice: '请按 report.md 里的数值重写，并压成一句话。',
+    },
+  }
+
+  // 1) 渲染折叠审阅行并点击展开建议正文。
+  let tree = harness.render(nodeReg.component, { node: reviewNode })
+  const rowTextCollapsed = collectText(tree).join(' ')
+  assert.ok(rowTextCollapsed.includes('顾问审阅建议'))
+  assert.ok(rowTextCollapsed.includes('antigravity/gemini-4-neon'))
+  assert.equal(findNodes(tree, n => n.props?.['data-advisor-review-body'] === 'true').length, 0)
+
+  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-reviewRowBtn')[0].props.onClick()
+  tree = harness.rerender()
+  const body = findNodes(tree, n => n.props?.['data-advisor-review-body'] === 'true')[0]
+  assert.ok(body)
+  assert.ok(collectText(body).join(' ').includes('请按 report.md 里的数值重写'))
+  harness.unmount()
+
+  // 2) 渲染 turnTail：本轮审阅后已有改写回复时展示「已按顾问意见修订」，无审阅轮次返回 null。
+  const fakeSnapshot = {
+    locations: {
+      getTurn: turn => (turn === 1 ? ['node-draft', 'node-rev-1', 'node-rewrite'] : ['node-other']),
+    },
+    nodes: new Map([
+      ['node-draft', { key: 'node-draft', kind: 'assistant-step', anchorSeq: 10, data: { blocks: [{ kind: 'text', text: 'Draft' }] } }],
+      ['node-rev-1', reviewNode],
+      ['node-rewrite', { key: 'node-rewrite', kind: 'assistant-step', anchorSeq: 14, data: { blocks: [{ kind: 'text', text: 'Revised.' }] } }],
+      ['node-other', { key: 'node-other', kind: 'assistant-step', anchorSeq: 20, data: { blocks: [{ kind: 'text', text: 'Plain turn' }] } }],
+    ]),
+  }
+  const useChat = selector => selector(fakeSnapshot)
+
+  const emptyTail = harness.render(tailReg.component, { turn: { turn: 2 }, seq: 20, openFile: () => {}, useChat })
+  assert.equal(emptyTail, null, '没有审阅意见的回合不应渲染尾注')
+  harness.unmount()
+
+  let tailTree = harness.render(tailReg.component, { turn: { turn: 1 }, seq: 14, openFile: () => {}, useChat })
+  assert.ok(tailTree)
+  const tailText = collectText(tailTree).join(' ')
+  assert.ok(tailText.includes('已按顾问意见修订'))
+  assert.ok(tailText.includes('antigravity/gemini-4-neon'))
+  assert.equal(findNodes(tailTree, n => n.props?.['data-advisor-revision-body'] === 'true').length, 0)
+
+  findNodes(tailTree, n => n.type === 'button' && n.props?.className === 'ca-revisionToggle')[0].props.onClick()
+  tailTree = harness.rerender()
+  const tailBody = findNodes(tailTree, n => n.props?.['data-advisor-revision-body'] === 'true')[0]
+  assert.ok(tailBody)
+  assert.ok(collectText(tailBody).join(' ').includes('请按 report.md 里的数值重写'))
 
   harness.unmount()
   ctx.dispose()

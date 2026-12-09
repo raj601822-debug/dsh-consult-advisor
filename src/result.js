@@ -53,6 +53,7 @@ export function buildResult(status, extra = {}) {
     if (typeof extra.refinement === 'string' && extra.refinement.length > 0) result.refinement = extra.refinement
   } else {
     result.reason = extra.reason ?? REASONS[status]
+    if (typeof extra.code === 'string' && extra.code.length > 0) result.code = extra.code
   }
   if (typeof extra.route === 'string' && extra.route.length > 0) result.route = extra.route
   if (typeof extra.durationMs === 'number') result.durationMs = extra.durationMs
@@ -68,6 +69,7 @@ export const OUTPUT_SCHEMA = {
   properties: {
     status: { type: 'string', enum: [...STATUSES] },
     reason: { type: 'string' },
+    code: { type: 'string' },
     verdict: { type: 'string', enum: ['on_track', 'issues_found', 'insufficient_evidence'] },
     advice: { type: 'string' },
     truncated: { type: 'boolean' },

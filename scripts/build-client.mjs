@@ -20,7 +20,8 @@ const PARTS = [
   'client-src/catalog.js',
   'client-src/browser.js',
   'client-src/settings-section.js',
-  'client-src/model-menu.js',
+  'client-src/composer-capsule.js',
+  'client-src/review-row.js',
   'client-src/entry.js',
 ]
 
@@ -44,7 +45,7 @@ export function buildClientSource() {
     '// GENERATED FILE — DO NOT EDIT DIRECTLY.',
     '// Edit modules in client-src/ and run `npm run build:client`.',
     '//',
-    '// consult-advisor 的浏览器半边：设置页「顾问」小节 + 输入框模型菜单里的「顾问」入口。',
+    '// consult-advisor 的浏览器半边：设置页「顾问」小节 + 对话框底部「顾问」胶囊与悬浮控制面板。',
     '// 零外部打包依赖，手写 lazy-CJS bundle（window.__ModuleLoader__.load），只 require(\'react\')。',
     'window.__ModuleLoader__.load({',
     '  id: \'dsh-consult-advisor\',',

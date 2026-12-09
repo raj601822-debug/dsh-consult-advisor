@@ -81,14 +81,16 @@ function createAdvisorSection(deps) {
     var writable = snapshot === undefined || snapshot === null || snapshot.writable !== false
     var form = getForm()
     var enabled = value.enabled === true
-    var provider = typeof value.provider === 'string' ? value.provider : ''
-    var model = typeof value.model === 'string' ? value.model : ''
+    var resolvedRoute = resolveAdvisorRoute(value)
+    var provider = resolvedRoute.provider
+    var model = resolvedRoute.model
     var effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort : ''
     var strategy = value.strategy === 'breakthrough' || value.strategy === 'proactive' ? value.strategy : 'minimax'
     var reviewEverySteps = typeof value.reviewEverySteps === 'number' && Number.isFinite(value.reviewEverySteps) && value.reviewEverySteps >= 1
       ? Math.min(100, Math.round(value.reviewEverySteps))
       : 10
     var scopeMode = value.scope === 'selected' ? 'selected' : 'all'
+    var finalReview = value.finalReview !== false
     var mainModels = normalizeStringList(value.mainModels)
 
     var catalogState = useState({ status: 'loading', groups: [], error: undefined })
@@ -124,7 +126,7 @@ function createAdvisorSection(deps) {
     var setMainSelectedTab = mainTabState[1]
 
     // 测活状态
-    var probeState = useState({ status: 'idle', message: '' })
+    var probeState = useState({ status: 'idle', message: '', code: '' })
     var probe = probeState[0]
     var setProbe = probeState[1]
 
@@ -184,36 +186,38 @@ function createAdvisorSection(deps) {
       var ops = [
         { op: 'set', path: ['provider'], value: entry.provider },
         { op: 'set', path: ['model'], value: entry.id },
+        { op: 'set', path: ['route'], value: entry.provider + '/' + entry.id },
       ]
       if (!enabled) ops.push({ op: 'set', path: ['enabled'], value: true })
       if (effort !== '' && entry.reasoning !== null && typeof entry.reasoning === 'object' && Array.isArray(entry.reasoning.efforts)) {
         var supported = entry.reasoning.efforts.some(function (lvl) { return lvl && lvl.id === effort })
         if (!supported) ops.push({ op: 'set', path: ['reasoningEffort'], value: '' })
       }
-      setProbe({ status: 'idle', message: '' })
+      setProbe({ status: 'idle', message: '', code: '' })
       setPickerOpen(false)
       setQuery('')
       runOps(ops)
     }
 
     var onClearModel = function () {
-      setProbe({ status: 'idle', message: '' })
+      setProbe({ status: 'idle', message: '', code: '' })
       runOps([
         { op: 'set', path: ['provider'], value: '' },
         { op: 'set', path: ['model'], value: '' },
+        { op: 'set', path: ['route'], value: '' },
         { op: 'set', path: ['reasoningEffort'], value: '' },
         { op: 'set', path: ['enabled'], value: false },
       ])
     }
 
     var onPickEffort = function (nextEffort) {
-      setProbe({ status: 'idle', message: '' })
+      setProbe({ status: 'idle', message: '', code: '' })
       runOps([{ op: 'set', path: ['reasoningEffort'], value: nextEffort }])
     }
 
     var onTestAdvisor = function () {
       if (!hasModel || probe.status === 'pending') return
-      setProbe({ status: 'pending', message: t.testingBtn })
+      setProbe({ status: 'pending', message: t.testingBtn, code: '' })
       postProbe({
         provider: provider,
         model: model,
@@ -226,18 +230,19 @@ function createAdvisorSection(deps) {
           var parts = [t.testOk]
           if (sec !== '') parts.push(sec)
           if (result.replyPreview) parts.push('"' + result.replyPreview + '"')
-          setProbe({ status: 'ok', message: parts.join(' · ') })
+          setProbe({ status: 'ok', message: parts.join(' · '), code: '' })
           return
         }
         if (result && result.status === 'no_endpoint') {
-          setProbe({ status: 'fail', message: t.testNoEndpoint })
+          setProbe({ status: 'fail', message: t.testNoEndpoint, code: 'no_endpoint' })
           return
         }
-        var detail = [result && result.reason, result && result.code, result && result.httpStatus].filter(Boolean).join(' / ')
+        var errCode = result && typeof result.code === 'string' ? result.code : ''
+        var detail = [result && result.reason, errCode, result && result.httpStatus].filter(Boolean).join(' / ')
         var errSec = result && typeof result.durationMs === 'number' && result.durationMs > 0
           ? ' · ' + result.durationMs + 'ms'
           : ''
-        setProbe({ status: 'fail', message: t.testFail + errSec + (detail ? ' · ' + detail : '') })
+        setProbe({ status: 'fail', message: t.testFail + errSec + (detail ? ' · ' + detail : ''), code: errCode })
       })
     }
 
@@ -270,6 +275,10 @@ function createAdvisorSection(deps) {
       if (nextScope === scopeMode) return
       if (nextScope === 'selected' && mainModels.length === 0) setMainPickerOpen(true)
       runOps([{ op: 'set', path: ['scope'], value: nextScope }])
+    }
+
+    var onToggleFinalReview = function () {
+      runOps([{ op: 'set', path: ['finalReview'], value: !finalReview }])
     }
 
     var onToggleMainModel = function (entry) {
@@ -338,20 +347,31 @@ function createAdvisorSection(deps) {
       : currentDisplay
     var summarySub = hasModel ? (provider + '/' + model) : t.modelHint
 
+    var heroState = !enabled ? 'off' : (hasModel ? 'on' : 'warn')
+    var heroTitle = enabled
+      ? (hasModel ? (t.heroReadyPrefix + currentDisplay) : t.heroNoModel)
+      : (hasModel ? (t.heroPausedPrefix + currentDisplay + t.heroPausedSuffix) : t.heroOff)
+
     var probeNode = null
     if (probe.status !== 'idle') {
       var probeClass = probe.status === 'ok'
         ? 'ca-probeResult ca-probeOk'
         : (probe.status === 'fail' ? 'ca-probeResult ca-probeFail' : 'ca-probeResult ca-probePending')
-      probeNode = h('div', { className: probeClass, role: 'status', 'data-probe-status': probe.status }, probe.message)
+      probeNode = h('div', { className: probeClass, role: 'status', 'data-probe-status': probe.status },
+        probe.message,
+        probe.code === 'AUX_DISABLED'
+          ? h('div', { style: { marginTop: '4px', opacity: 0.9 } }, t.auxDisabledHint)
+          : null)
     }
 
     return h('div', { className: 'ca-card' },
-      // 1. 总开关
-      h('div', { className: 'ca-row' },
-        h('div', null,
-          h('div', { className: 'ca-title' }, t.enabled),
-          h('div', { className: 'ca-hint' }, unavailable ? t.unavailable : t.enabledHint)),
+      // 1. 状态总览卡 + 全局开关
+      h('div', { className: 'ca-heroCard', 'data-state': heroState },
+        h('div', { className: 'ca-heroLeft' },
+          h('span', { className: 'ca-statusDot', 'data-state': heroState, 'aria-hidden': 'true' }),
+          h('div', null,
+            h('div', { className: 'ca-title' }, heroTitle),
+            h('div', { className: 'ca-hint' }, unavailable ? t.unavailable : t.enabledHint))),
         h('button', {
           type: 'button',
           className: 'ca-switch',
@@ -404,38 +424,43 @@ function createAdvisorSection(deps) {
 
       // 3. 协作模式三档切换（节点把关 / 疑难会诊 / 定时巡检）
       h('div', { className: 'ca-section' },
-        h('div', { className: 'ca-row' },
-          h('div', null,
-            h('div', { className: 'ca-title' }, t.strategy),
-            h('div', { className: 'ca-hint' },
-              strategy === 'proactive'
-                ? t.strategyProactiveHint
-                : (strategy === 'breakthrough' ? t.strategyBreakthroughHint : t.strategyMinimaxHint))),
-          h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.strategy },
-            h('button', {
-              type: 'button',
-              className: 'ca-segBtn',
-              'data-strategy': 'minimax',
-              'data-active': strategy === 'minimax' ? 'true' : 'false',
-              disabled: disabled,
-              onClick: function () { onPickStrategy('minimax') },
-            }, t.strategyMinimax),
-            h('button', {
-              type: 'button',
-              className: 'ca-segBtn',
-              'data-strategy': 'breakthrough',
-              'data-active': strategy === 'breakthrough' ? 'true' : 'false',
-              disabled: disabled,
-              onClick: function () { onPickStrategy('breakthrough') },
-            }, t.strategyBreakthrough),
-            h('button', {
-              type: 'button',
-              className: 'ca-segBtn',
-              'data-strategy': 'proactive',
-              'data-active': strategy === 'proactive' ? 'true' : 'false',
-              disabled: disabled,
-              onClick: function () { onPickStrategy('proactive') },
-            }, t.strategyProactive))),
+        h('div', null,
+          h('div', { className: 'ca-title' }, t.strategy),
+          h('div', { className: 'ca-hint' },
+            strategy === 'proactive'
+              ? t.strategyProactiveHint
+              : (strategy === 'breakthrough' ? t.strategyBreakthroughHint : t.strategyMinimaxHint))),
+        h('div', { className: 'ca-modeGrid', role: 'group', 'aria-label': t.strategy },
+          h('button', {
+            type: 'button',
+            className: 'ca-modeCard',
+            'data-strategy': 'minimax',
+            'data-active': strategy === 'minimax' ? 'true' : 'false',
+            disabled: disabled,
+            onClick: function () { onPickStrategy('minimax') },
+          },
+          h('span', { className: 'ca-modeTitle' }, t.strategyMinimax),
+          h('span', { className: 'ca-modeDesc' }, t.strategyMinimaxBrief)),
+          h('button', {
+            type: 'button',
+            className: 'ca-modeCard',
+            'data-strategy': 'breakthrough',
+            'data-active': strategy === 'breakthrough' ? 'true' : 'false',
+            disabled: disabled,
+            onClick: function () { onPickStrategy('breakthrough') },
+          },
+          h('span', { className: 'ca-modeTitle' }, t.strategyBreakthrough),
+          h('span', { className: 'ca-modeDesc' }, t.strategyBreakthroughBrief)),
+          h('button', {
+            type: 'button',
+            className: 'ca-modeCard',
+            'data-strategy': 'proactive',
+            'data-active': strategy === 'proactive' ? 'true' : 'false',
+            disabled: disabled,
+            onClick: function () { onPickStrategy('proactive') },
+          },
+          h('span', { className: 'ca-modeTitle' }, t.strategyProactive),
+          h('span', { className: 'ca-modeDesc' }, t.strategyProactiveBrief))),
         strategy === 'proactive'
           ? h('div', { className: 'ca-stepsRow', 'data-proactive-steps': 'true' },
             h('div', null,
@@ -466,6 +491,24 @@ function createAdvisorSection(deps) {
                 }),
                 h('span', { className: 'ca-hint', style: { marginTop: 0 } }, t.stepsUnit))))
           : null),
+
+      // 3.5 交付前收尾审阅开关（上游 0.8.5 final review）
+      h('div', { className: 'ca-section' },
+        h('div', { className: 'ca-row' },
+          h('div', null,
+            h('div', { className: 'ca-title' }, t.finalReview),
+            h('div', { className: 'ca-hint' }, t.finalReviewHint)),
+          h('button', {
+            type: 'button',
+            className: 'ca-switch',
+            role: 'switch',
+            'aria-checked': finalReview,
+            'data-on': finalReview ? 'true' : 'false',
+            'data-final-review': finalReview ? 'true' : 'false',
+            'aria-label': t.finalReview,
+            disabled: disabled || !enabled,
+            onClick: onToggleFinalReview,
+          }, h('span', { className: 'ca-knob' })))),
 
       // 4. 生效范围 + 指定主模型多选
       h('div', { className: 'ca-section' },

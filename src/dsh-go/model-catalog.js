@@ -1,0 +1,173 @@
+/**
+ * 宿主模型目录读取（引擎侧）。
+ *
+ * 桌面端的模型选择器读的是 `remote.session.modelCatalog()`（浏览器侧通道）；
+ * 手机端 dsh-go 的原生表单只能画 schema 里声明的控件，拿不到浏览器通道，
+ * 所以这里在**引擎侧**读同一份目录：宿主 `ctx.llm` 暴露了
+ * `listProviders()`（同步）与 `listModels(provider)`（异步）。
+ *
+ * 与宿主 `dsh-acp/src/model-control.ts` 同一套取法：逐个 provider 试，
+ * 一个 provider 目录读失败不影响其余（宿主自己也这么做）。
+ */
+
+/** 一个模型在目录里的最小形状。 */
+export const CATALOG_MODEL = Object.freeze({
+  provider: '',
+  providerName: '',
+  id: '',
+  name: '',
+  description: undefined,
+})
+
+/**
+ * 读取单个 provider 的模型列表。
+ *
+ * @param {object} ctx 宿主上下文（用到 ctx.llm）。
+ * @param {string} providerId 提供方 id。
+ * @param {string} [providerName] 提供方显示名。
+ * @returns {Promise<Array<object>>} 归一化后的模型列表。
+ */
+export async function readProviderModels(ctx, providerId, providerName = providerId) {
+  const llm = ctx?.llm
+  if (llm === undefined || llm === null || typeof llm.listModels !== 'function') return []
+  if (typeof providerId !== 'string' || providerId === '') return []
+  const name = typeof providerName === 'string' && providerName.length > 0 ? providerName : providerId
+  try {
+    const listed = await llm.listModels(providerId)
+    if (!Array.isArray(listed)) return []
+    return Object.freeze(
+      listed
+        .filter(model => model !== null && typeof model === 'object' && typeof model.id === 'string' && model.id.length > 0)
+        .map(model => Object.freeze({
+          provider: providerId,
+          providerName: name,
+          id: model.id,
+          name: typeof model.name === 'string' && model.name.length > 0 ? model.name : model.id,
+          ...(typeof model.description === 'string' ? { description: model.description } : {}),
+        })),
+    )
+  } catch {
+    // 一个 provider 的目录读不到就留空组，不让整份目录失败。
+    return Object.freeze([])
+  }
+}
+
+/**
+ * 读宿主当前的 provider / model 目录。
+ *
+ * @param {object} ctx 宿主上下文（用到 ctx.llm）。
+ * @returns {Promise<{groups: Array<{id: string, name: string, models: Array<object>}>, error?: string}>} 目录。
+ */
+export async function readModelCatalog(ctx) {
+  // ctx.llm 是宿主 getter：在 inactive context（插件加载后、定时器回调里）读取会抛
+  // "cannot get required service \"llm\" in inactive context"，整轮刷新直接崩掉宿主。
+  // 这里把读取失败降级成空目录 + error 标记，让调用方保留上一份目录继续跑。
+  let llm
+  try {
+    llm = ctx?.llm
+  } catch {
+    return { groups: [], error: 'llm_service_unavailable' }
+  }
+  if (llm === undefined || llm === null) return { groups: [], error: 'no_llm_service' }
+  if (typeof llm.listProviders !== 'function') return { groups: [], error: 'no_list_providers' }
+  if (typeof llm.listModels !== 'function') return { groups: [], error: 'no_list_models' }
+
+  let providers
+  try {
+    providers = llm.listProviders()
+  } catch (error) {
+    return { groups: [], error: 'list_providers_failed' }
+  }
+  if (!Array.isArray(providers)) return { groups: [], error: 'list_providers_failed' }
+
+  const entries = []
+  for (const provider of providers) {
+    if (provider === null || typeof provider !== 'object') continue
+    const id = typeof provider.id === 'string' ? provider.id : ''
+    if (id === '') continue
+    const name = typeof provider.name === 'string' && provider.name.length > 0 ? provider.name : id
+    entries.push({ id, name })
+  }
+  const groups = await Promise.all(
+    entries.map(async ({ id, name }) => Object.freeze({
+      id,
+      name,
+      models: await readProviderModels(ctx, id, name),
+    })),
+  )
+  return { groups: Object.freeze(groups) }
+}
+
+/**
+ * 把目录压成 `provider/model` 的字符串清单（命令与提示用）。
+ * @param {Array<object>} groups 目录分组。
+ * @returns {string[]} 清单。
+ */
+export function flattenCatalogKeys(groups) {
+  const keys = []
+  if (!Array.isArray(groups)) return keys
+  for (const group of groups) {
+    if (group === null || typeof group !== 'object' || !Array.isArray(group.models)) continue
+    for (const model of group.models) {
+      if (model === null || typeof model !== 'object') continue
+      const provider = typeof model.provider === 'string' ? model.provider : group.id
+      const id = typeof model.id === 'string' ? model.id : ''
+      if (provider === '' || id === '') continue
+      keys.push(`${provider}/${id}`)
+    }
+  }
+  return keys
+}
+
+/**
+ * 找目录里某个路由的显示名。
+ * @param {Array<object>} groups 目录分组。
+ * @param {string} provider provider id。
+ * @param {string} model model id。
+ * @returns {{providerName: string, name: string}|undefined} 显示名。
+ */
+export function findCatalogLabel(groups, provider, model) {
+  if (!Array.isArray(groups)) return undefined
+  for (const group of groups) {
+    if (group === null || typeof group !== 'object' || !Array.isArray(group.models)) continue
+    if (group.id !== provider) continue
+    for (const entry of group.models) {
+      if (entry !== null && typeof entry === 'object' && entry.id === model) {
+        return { providerName: group.name, name: entry.name }
+      }
+    }
+  }
+  return undefined
+}
+
+/**
+ * 把目录渲染成命令输出：每个 provider 一行，其下每个模型一行。
+ * @param {Array<object>} groups 目录分组。
+ * @param {number} [maxModelsPerProvider] 每个 provider 最多列几个模型。
+ * @returns {string[]} 文本行。
+ */
+export function renderCatalogLines(groups, maxModelsPerProvider = 12) {
+  const lines = []
+  if (!Array.isArray(groups) || groups.length === 0) return ['No advisor model catalog is available in this host.']
+  for (const group of groups) {
+    if (group === null || typeof group !== 'object') continue
+    const id = typeof group.id === 'string' ? group.id : ''
+    const name = typeof group.name === 'string' && group.name.length > 0 ? group.name : id
+    if (id === '') continue
+    lines.push(`${name} (${id})`)
+    const models = Array.isArray(group.models) ? group.models : []
+    if (models.length === 0) {
+      lines.push('  (no models advertised)')
+      continue
+    }
+    for (const model of models.slice(0, maxModelsPerProvider)) {
+      const modelId = typeof model?.id === 'string' ? model.id : ''
+      const modelName = typeof model?.name === 'string' && model.name.length > 0 ? model.name : modelId
+      lines.push(`  ${modelId}${modelName && modelName !== modelId ? ` — ${modelName}` : ''}`)
+    }
+    if (models.length > maxModelsPerProvider) {
+      lines.push(`  … and ${models.length - maxModelsPerProvider} more`)
+    }
+  }
+  return lines
+}

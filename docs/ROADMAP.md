@@ -8,10 +8,12 @@ The direction of this plugin: **give any model combination an independent adviso
 
 - Three entry points (settings page / model menu / `/advisor`) write one live config and take effect immediately.
 - Three collaboration strategies: checkpoint review, hard-case consultation, periodic patrol.
+- **Final review before delivery** (upstream 0.8.5): when a turn is about to close the runtime deterministically asks the advisor to review once; advice goes back to the main model so it rewrites its reply; silence by default (`NO_CONCERNS` does not disturb).
+- **A dedicated review prompt family**: reviews and tool consultations use two different prompts; the mid-turn review and the final review share one byte-identical system prompt, with the stage note written after the transcript so the provider's prefix cache still hits.
 - Full conversation plus tool arguments are sent out through unified redaction and credential policy.
 - Single-dispatch contract: observing a second real spawn or a native tool step on the advisor side discards the whole advice.
 - Cross-vendor multimodal fallback, connectivity probe, and lightweight runtime stats.
-- Zero-dependency modular frontend and 149 offline unit tests.
+- Zero-dependency modular frontend and 226 offline unit tests.
 
 ## Next, by priority
 

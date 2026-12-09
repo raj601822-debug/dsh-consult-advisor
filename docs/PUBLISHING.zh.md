@@ -21,7 +21,7 @@
 
 ```bash
 npm run check          # client.js 与 client-src/ 同步 + 全文件语法检查
-npm test               # 149 个离线单测
+npm test               # 226 个离线单测
 npm pack --dry-run     # 确认打出来的文件清单
 ```
 

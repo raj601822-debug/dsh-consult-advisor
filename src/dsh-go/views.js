@@ -1,0 +1,515 @@
+/**
+ * DSH Go 原生视图构建（工具卡 / 面板 / 状态条）。
+ *
+ * 纯函数：只吃插件已有的结果与统计，不读时间以外的外部状态。
+ * 组件与预算对齐 DSH Go 的原生插件协议（`docs/plugins/components.md`）：
+ * - 工具卡：≤ 8 KiB、40 节点、深度 6、单个 stack/row ≤ 16 子节点、文字 ≤ 2000 字；
+ * - 面板：≤ 32 KiB、120 节点、深度 8、文字 ≤ 2000 字；
+ * - 状态条：≤ 2 KiB、8 节点、深度 3、文字 ≤ 200 字。
+ *
+ * 隐私边界：面板与状态条只推**聚合数字**，绝不推会话原文；
+ * 工具卡里的建议正文本来就会作为工具结果进入对话记录，所以可以显示。
+ */
+
+/** 建议正文在工具卡里的字数上限（中文一字 3 字节，留足 8 KiB 预算）。 */
+const ADVICE_CHARS = 1200
+
+/** 状态条文字的字数上限（协议上限 24 字，留一点余量）。 */
+const STRIP_CHARS = 24
+
+/**
+ * 顾问结果状态 → 卡片标题后缀、语气与说明。
+ * @type {Record<string, {label: string, tone: string, hint: string}>}
+ */
+const STATUS_VIEW = Object.freeze({
+  ok: { label: '顾问复核', tone: 'info', hint: '顾问已给出书面建议。' },
+  not_applicable: { label: '未发送', tone: 'muted', hint: '本轮没有匹配的顾问请求，未发送任何内容。' },
+  blocked_content: { label: '已拦截', tone: 'warn', hint: '内容策略拦截，未发送任何内容。' },
+  not_confirmed: { label: '未确认', tone: 'muted', hint: '未获确认，未发送任何内容。' },
+  busy: { label: '并发已满', tone: 'muted', hint: '并发已满，未发送任何内容。' },
+  turn_limit: { label: '本轮限额', tone: 'muted', hint: '本轮已用过一次顾问请求。' },
+  stale: { label: '会话已变', tone: 'muted', hint: '确认期间会话已变化，请重新发起。' },
+  cancelled: { label: '已取消', tone: 'muted', hint: '请求已取消。' },
+  timeout: { label: '已超时', tone: 'warn', hint: '请求超时。' },
+  unavailable: { label: '路由不可用', tone: 'bad', hint: '顾问路由不可用。' },
+  truncated: { label: '已截断', tone: 'warn', hint: '顾问输出被截断。' },
+  invalid_output: { label: '输出无效', tone: 'warn', hint: '顾问输出为空，未采用。' },
+})
+
+/**
+ * 裁决 → 语气。
+ * @type {Record<string, string>}
+ */
+const VERDICT_TONE = Object.freeze({
+  on_track: 'good',
+  issues_found: 'warn',
+  insufficient_evidence: 'info',
+})
+
+/**
+ * 把一条建议正文裁到工具卡能装下的字数。
+ * @param {string} text 建议正文。
+ * @returns {{text: string, truncated: boolean}} 裁剪结果。
+ */
+function clipAdvice(text) {
+  if (typeof text !== 'string') return { text: '', truncated: false }
+  if (text.length <= ADVICE_CHARS) return { text, truncated: false }
+  return { text: `${text.slice(0, ADVICE_CHARS - 1)}…`, truncated: true }
+}
+
+/**
+ * 数字 → 便于手机读的一行文本（带千分位）。
+ *
+ * 拿不到数据时返回 `—`，**不返回 0**：缺数据不等于零，
+ * 显示一个编造的 0 比留空更糟。
+ * @param {number|undefined} value 数值。
+ * @returns {string} 文本。
+ */
+function formatCount(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  return Math.round(value).toLocaleString('en-US')
+}
+
+/**
+ * 毫秒 → 时长文本。
+ * @param {number|undefined} ms 毫秒。
+ * @returns {string} 文本。
+ */
+function formatDuration(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '—'
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  return `${(ms / 1000).toFixed(1)}s`
+}
+
+/**
+ * 工具卡标题：一行说清「谁在什么模型上做了什么」。
+ * @param {object} value 工具结果值。
+ * @returns {string} 标题。
+ */
+function cardTitle(value) {
+  const status = typeof value?.status === 'string' ? value.status : ''
+  const meta = STATUS_VIEW[status]
+  if (!meta) return '顾问复核'
+  const route = typeof value.route === 'string' && value.route.length > 0 ? value.route : ''
+  const base = status === 'ok' ? '顾问复核' : meta.label
+  return route === '' ? base : `${base} · ${route}`
+}
+
+/**
+ * 构建 `consult_advisor` 的原生工具卡视图。
+ * @param {unknown} _args 工具参数（本卡片不使用）。
+ * @param {object} value 工具结果值。
+ * @returns {object} 视图树。
+ */
+export function advisorCardView(_args, value) {
+  const status = typeof value?.status === 'string' ? value.status : ''
+  const meta = STATUS_VIEW[status] ?? { label: '顾问复核', tone: 'muted', hint: '' }
+  const children = []
+
+  if (status === 'ok') {
+    const clipped = clipAdvice(typeof value.advice === 'string' ? value.advice : '')
+    if (clipped.text.length > 0) {
+      children.push({
+        type: 'text',
+        text: clipped.truncated ? `${clipped.text}\n（建议较长，卡片里只显示开头）` : clipped.text,
+      })
+    } else {
+      children.push({ type: 'text', text: '顾问没有留下正文。', tone: 'muted' })
+    }
+    const row = { type: 'row', children: [] }
+    if (typeof value.durationMs === 'number') {
+      row.children.push({ type: 'metric', label: '耗时', value: formatDuration(value.durationMs) })
+    }
+    const usage = value.usage
+    if (usage && typeof usage === 'object') {
+      const total = typeof usage.totalTokens === 'number'
+        ? usage.totalTokens
+        : (typeof usage.inputTokens === 'number' ? usage.inputTokens : 0) +
+          (typeof usage.outputTokens === 'number' ? usage.outputTokens : 0)
+      row.children.push({ type: 'metric', label: '顾问 tokens', value: formatCount(total) })
+    }
+    if (row.children.length > 0) children.push(row)
+    if (clipped.truncated === true || value.truncated === true) {
+      children.push({ type: 'text', text: '顾问输出在上限处被截断。', tone: 'muted' })
+    }
+  } else {
+    children.push({ type: 'text', text: meta.hint, tone: 'muted' })
+    const reason = typeof value?.reason === 'string' ? value.reason : ''
+    const code = typeof value?.code === 'string' ? value.code : ''
+    if (reason.length > 0 || code.length > 0) {
+      const detail = reason.length > 0 && code.length > 0
+        ? `${reason} (${code})`
+        : (reason || code)
+      children.push({ type: 'text', text: `原因：${detail}`, tone: 'muted' })
+    }
+    if (code === 'AUX_DISABLED') {
+      children.push({
+        type: 'text',
+        text: '提示：目标路由关闭了 allowAuxiliary，请在对应模型插件里放行或开启。',
+        tone: 'warn',
+      })
+    }
+  }
+
+  return {
+    type: 'stack',
+    title: cardTitle(value),
+    children: children.length > 0 ? children : [{ type: 'text', text: meta.hint, tone: 'muted' }],
+  }
+}
+
+/**
+ * 构建顾问统计面板的视图（只含聚合数字）。
+ * @param {{enabled: boolean, strategy: string, provider: string, model: string}} config 当前配置。
+ * @param {object|undefined} stats 会话统计快照。
+ * @param {{scope: string, sessionId?: string}} globalStats 全局统计快照。
+ * @returns {object} 视图树。
+ */
+export function advisorPanelView(config, stats, globalStats) {
+  const s = stats ?? {}
+  const g = globalStats ?? {}
+  const strategyLabel = {
+    minimax: '节点把关',
+    breakthrough: '疑难会诊',
+    proactive: '定时巡检',
+  }[config.strategy] ?? config.strategy
+  const route = config.provider === '' || config.model === ''
+    ? '（未设置）'
+    : `${config.provider}/${config.model}`
+
+  const effortLabel = typeof config.reasoningEffort === 'string' && config.reasoningEffort.length > 0
+    ? config.reasoningEffort
+    : '默认'
+
+  const items = [
+    ['顾问开关', config.enabled ? '开' : '关'],
+    ['顾问路由', route],
+    ['推理强度', effortLabel],
+    ['协作模式', strategyLabel],
+    ['本会话调用', formatCount(s.totalCalls)],
+    ['成功 / 失败', `${formatCount(s.okCalls)} / ${formatCount(s.failedCalls)}`],
+    ['巡检次数', formatCount(s.proactiveCalls)],
+    ['交付前审阅', formatCount(s.finalReviewCalls)],
+    ['审阅有建议', formatCount(s.finalReviewAdvices)],
+    ['顾问 tokens', formatCount(s.totalTokens)],
+    ['主模型 tokens', formatCount(s.mainTotalTokens)],
+    ['缓存读取', formatCount(s.mainCacheReadTokens)],
+    ['本会话顾问耗时', formatDuration(s.totalDurationMs)],
+    ['本次运行会话数', formatCount(g.sessionCount)],
+  ]
+
+  return {
+    type: 'stack',
+    title: '顾问控制与统计',
+    children: [
+      { type: 'keyValue', items },
+      {
+        type: 'actions',
+        items: [
+          { label: config.enabled ? '关闭顾问' : '开启顾问', action: 'toggle-enabled', style: 'primary' },
+          { label: '选择顾问模型', action: 'open-model-picker' },
+          { label: '复制统计', action: 'copy-stats' },
+        ],
+      },
+      {
+        type: 'text',
+        text: '协作模式',
+        tone: 'muted',
+      },
+      {
+        type: 'options',
+        id: 'advisor-strategy',
+        selected: config.strategy || 'minimax',
+        options: [
+          { label: '节点把关', description: '动手前、卡住或收尾时请顾问把关', value: 'minimax' },
+          { label: '疑难会诊', description: '遇到卡壳或难题时主动会诊', value: 'breakthrough' },
+          { label: '定时巡检', description: '按步数自动巡检，不占主模型工具栏', value: 'proactive' },
+        ],
+      },
+      {
+        type: 'text',
+        text: '推理强度',
+        tone: 'muted',
+      },
+      {
+        type: 'options',
+        id: 'advisor-effort',
+        selected: typeof config.reasoningEffort === 'string' && config.reasoningEffort.length > 0
+          ? config.reasoningEffort
+          : '__default__',
+        options: [
+          { label: '默认', description: '使用适配器默认思考深度', value: '__default__' },
+          { label: 'minimal', value: 'minimal' },
+          { label: 'low', value: 'low' },
+          { label: 'medium', value: 'medium' },
+          { label: 'high', value: 'high' },
+          { label: 'xhigh', value: 'xhigh' },
+        ],
+      },
+      {
+        type: 'text',
+        text: '交付前审阅',
+        tone: 'muted',
+      },
+      {
+        type: 'options',
+        id: 'advisor-final-review',
+        selected: config.finalReview === false ? 'off' : 'on',
+        options: [
+          { label: '开启', description: '回合收尾时由运行时请顾问复核一次，有建议就让主模型改写回复', value: 'on' },
+          { label: '关闭', description: '只在主模型自己主动询问时才会请顾问', value: 'off' },
+        ],
+      },
+      {
+        type: 'text',
+        text: '所有修改直接写入全局配置，与桌面端和 /advisor 实时同步；统计仅含聚合数字。',
+        tone: 'muted',
+      },
+    ],
+  }
+}
+
+/**
+ * 面板数据源：统计面板的数据（供复制动作与未来的绑定视图使用）。
+ * @param {{enabled: boolean, strategy: string, provider: string, model: string}} config 当前配置。
+ * @param {object|undefined} stats 会话统计快照。
+ * @param {object|undefined} globalStats 全局统计快照。
+ * @returns {object} 数据对象。
+ */
+export function advisorPanelData(config, stats, globalStats) {
+  const s = stats ?? {}
+  const g = globalStats ?? {}
+  return {
+    enabled: config.enabled,
+    strategy: config.strategy,
+    reasoningEffort: config.reasoningEffort ?? '',
+    route: config.provider === '' || config.model === '' ? '' : `${config.provider}/${config.model}`,
+    totalCalls: s.totalCalls ?? 0,
+    okCalls: s.okCalls ?? 0,
+    failedCalls: s.failedCalls ?? 0,
+    proactiveCalls: s.proactiveCalls ?? 0,
+    advisorTokens: s.totalTokens ?? 0,
+    mainTokens: s.mainTotalTokens ?? 0,
+    // credits 折算需要 profile 里的 creditMultiplier，宿主不暴露它，
+    // 插件侧也还没接线（estimateCredits 未被调用）——所以这里**不给**这个数，
+    // 免得显示一个恒为 0 的编造值。
+    sessionCount: g.sessionCount ?? 0,
+  }
+}
+
+/**
+ * 状态条文字：一行说清顾问开没开、用的什么模式、本会话调了几次。
+ * @param {{enabled: boolean, strategy: string}} config 当前配置。
+ * @param {object|undefined} stats 会话统计快照。
+ * @returns {string} 状态条文字（≤ 24 字）。
+ */
+export function advisorStripText(config, stats) {
+  if (!config?.enabled) return '顾问 关'
+  const model = typeof config.model === 'string' ? config.model.trim() : ''
+  const provider = typeof config.provider === 'string' ? config.provider.trim() : ''
+  if (provider === '' || model === '') return '顾问 未选模型'
+
+  const calls = typeof stats?.totalCalls === 'number' && stats.totalCalls > 0 ? stats.totalCalls : 0
+  const strategyShort = {
+    minimax: '把关',
+    breakthrough: '会诊',
+    proactive: '巡检',
+  }[config.strategy] ?? '把关'
+  const prefix = '顾问 '
+  const suffix = calls > 0 ? ` · ${calls}次` : ` · ${strategyShort}`
+  const budget = STRIP_CHARS - [...prefix].length - [...suffix].length
+  const modelChars = [...model]
+  const shownModel = modelChars.length <= budget
+    ? model
+    : `${modelChars.slice(0, Math.max(1, budget - 1)).join('')}…`
+  const raw = `${prefix}${shownModel}${suffix}`
+  const rawChars = [...raw]
+  return rawChars.length <= STRIP_CHARS ? raw : `${rawChars.slice(0, STRIP_CHARS - 1).join('')}…`
+}
+
+/**
+ * 状态条语气。
+ * @param {{enabled: boolean, provider?: string, model?: string}} config 当前配置。
+ * @returns {string} 语气。
+ */
+export function advisorStripTone(config) {
+  if (!config?.enabled) return 'muted'
+  const provider = typeof config.provider === 'string' ? config.provider.trim() : ''
+  const model = typeof config.model === 'string' ? config.model.trim() : ''
+  if (provider === '' || model === '') return 'warn'
+  return 'info'
+}
+
+/** DSH Go 每个 options 组件协议上限为 8 项，分页时为翻页项留出槽位。 */
+const MAX_OPTIONS_PER_BLOCK = 8
+
+/**
+ * 把超过 8 项的选项列表分页（保证始终 ≤ 8 项，不触发 App 截断告警）。
+ * @param {Array<object>} all 全部选项。
+ * @param {number} rawPage 请求页码（从 0 起）。
+ * @param {string} prevValue 上一页 sentinel value。
+ * @param {string} nextValue 下一页 sentinel value。
+ * @returns {{items: Array<object>, page: number, totalPages: number}} 当前页结果。
+ */
+function paginateOptions(all, rawPage, prevValue, nextValue) {
+  if (all.length <= MAX_OPTIONS_PER_BLOCK) {
+    return { items: all, page: 0, totalPages: 1 }
+  }
+  const pageSize = MAX_OPTIONS_PER_BLOCK - 2
+  const totalPages = Math.ceil(all.length / pageSize)
+  const page = Math.max(0, Math.min(totalPages - 1, Number.isInteger(rawPage) ? rawPage : 0))
+  const start = page * pageSize
+  const slice = all.slice(start, start + pageSize)
+  const items = []
+  if (page > 0) {
+    items.push({
+      label: `← 上一页（${page}/${totalPages}）`,
+      value: prevValue,
+    })
+  }
+  items.push(...slice)
+  if (page < totalPages - 1) {
+    items.push({
+      label: `下一页 →（${page + 2}/${totalPages}，共 ${all.length} 项）`,
+      value: nextValue,
+    })
+  }
+  return { items, page, totalPages }
+}
+
+/**
+ * 构建「顾问模型」面板的视图：列出宿主当前支持的全部 provider/model 供点选（支持翻页）。
+ *
+ * @param {{enabled: boolean, strategy: string, provider: string, model: string}} config 当前配置。
+ * @param {Array<object>} groups 宿主模型目录分组。
+ * @param {{providerPage?: number, modelPage?: number}} [paging] 分页状态。
+ * @returns {object} 视图树。
+ */
+export function advisorModelPickerView(config, groups, paging = {}) {
+  const list = Array.isArray(groups) ? groups : []
+  const currentRoute = config.provider === '' || config.model === '' ? '' : `${config.provider}/${config.model}`
+  const children = []
+
+  children.push({
+    type: 'keyValue',
+    items: [
+      ['顾问开关', config.enabled ? '开' : '关'],
+      ['当前顾问模型', currentRoute === '' ? '（未设置）' : currentRoute],
+    ],
+  })
+
+  if (list.length === 0) {
+    children.push({
+      type: 'text',
+      text: '这个宿主没有可用的模型目录（ctx.llm 未提供 listProviders / listModels）。',
+      tone: 'warn',
+    })
+    return { type: 'stack', title: '选择顾问模型', children }
+  }
+
+  const allProviderOptions = []
+  const allModelOptions = []
+  for (const group of list) {
+    if (group === null || typeof group !== 'object') continue
+    const providerId = typeof group.id === 'string' ? group.id : ''
+    if (providerId === '') continue
+    const providerName = typeof group.name === 'string' && group.name.length > 0 ? group.name : providerId
+    const models = Array.isArray(group.models) ? group.models : []
+    allProviderOptions.push({
+      label: `${providerName}（${providerId}）`,
+      description: `${models.length} 个模型`,
+      value: providerId,
+    })
+    if (providerId !== config.provider) continue
+    for (const model of models) {
+      const modelId = typeof model?.id === 'string' ? model.id : ''
+      if (modelId === '') continue
+      const modelName = typeof model?.name === 'string' && model.name.length > 0 ? model.name : modelId
+      allModelOptions.push({
+        label: modelName === modelId ? modelId : `${modelName}（${modelId}）`,
+        description: typeof model?.description === 'string' ? model.description : undefined,
+        value: modelId,
+      })
+    }
+  }
+
+  const providerPage = paginateOptions(allProviderOptions, paging.providerPage ?? 0, '__prov_prev__', '__prov_next__')
+  const modelPage = paginateOptions(allModelOptions, paging.modelPage ?? 0, '__model_prev__', '__model_next__')
+
+  if (providerPage.items.length > 0) {
+    children.push({
+      type: 'text',
+      text: providerPage.totalPages > 1
+        ? `第一步：选择服务（第 ${providerPage.page + 1}/${providerPage.totalPages} 页）`
+        : '第一步：选择服务',
+      tone: 'muted',
+    })
+    children.push({
+      type: 'options',
+      id: 'advisor-provider',
+      options: providerPage.items,
+      ...(config.provider === '' ? {} : { selected: config.provider }),
+    })
+  }
+  if (modelPage.items.length > 0) {
+    children.push({
+      type: 'text',
+      text: modelPage.totalPages > 1
+        ? `第二步：选择模型（第 ${modelPage.page + 1}/${modelPage.totalPages} 页）`
+        : '第二步：选择模型',
+      tone: 'muted',
+    })
+    children.push({
+      type: 'options',
+      id: 'advisor-model',
+      options: modelPage.items,
+      ...(config.model === '' ? {} : { selected: config.model }),
+    })
+  } else if (config.provider === '') {
+    children.push({
+      type: 'text',
+      text: '先点选上方一个服务，下方会立即列出它的可用模型。',
+      tone: 'muted',
+    })
+  }
+  children.push({
+    type: 'text',
+    text: '点选模型即写入全局配置并自动启用，立即生效。完整清单：/advisor models',
+    tone: 'muted',
+  })
+
+  return { type: 'stack', title: '选择顾问模型', children }
+}
+
+/**
+ * 选了一个 provider 之后，配套的 model 该是什么。
+ *
+ * provider 与 model 必须配对（宿主的路由表按 provider 注册），所以换 provider 时
+ * 不能留下旧 provider 的 model：不在新 provider 目录里就退回该 provider 的第一个模型，
+ * 一个模型都没有就清空。
+ *
+ * @param {Array<object>} groups 宿主模型目录分组。
+ * @param {string} provider 新 provider id。
+ * @param {string} currentModel 当前的 model id。
+ * @returns {string} 配套的 model id（可能为空串）。
+ */
+export function resolveModelForProvider(groups, provider, currentModel) {
+  const group = (Array.isArray(groups) ? groups : []).find(entry => entry?.id === provider)
+  const models = Array.isArray(group?.models) ? group.models : []
+  if (models.length === 0) return ''
+  if (models.some(model => model?.id === currentModel)) return currentModel
+  return typeof models[0]?.id === 'string' ? models[0].id : ''
+}
+
+/**
+ * 顾问模型面板的数据（供选项选中态与后续绑定使用）。
+ * @param {{provider: string, model: string}} config 当前配置。
+ * @returns {object} 数据对象。
+ */
+export function advisorModelPickerData(config) {
+  return {
+    provider: config.provider ?? '',
+    model: config.model ?? '',
+  }
+}
+

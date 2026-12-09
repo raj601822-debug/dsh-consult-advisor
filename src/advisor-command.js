@@ -6,6 +6,7 @@
  *   - `off`：关闭全局开关
  *   - `status`：只读查看
  *   - `test`：发一条极短探活请求，验证当前顾问模型能否正常应答
+ *   - `models`：列出当前宿主支持的 provider / model 清单（手机端没有原生选择器时的入口）
  *   - `<provider>/<model>` 或 `<model>`：给本会话指定顾问模型
  *   - `reset`：清掉本会话的模型覆盖，回到全局配置
  *
@@ -13,16 +14,18 @@
  * 因此不需要重启，设置页与模型菜单会同时跟着变。
  */
 
+import { renderCatalogLines } from './dsh-go/model-catalog.js'
+
 /** 命令名（不含斜杠）。 */
 export const COMMAND_NAME = 'advisor'
 
 /** 命令描述。 */
-const DESCRIPTION = 'Turn the advisor on or off, show the advisor model, or pick one for this session.'
+const DESCRIPTION = 'Turn the advisor on or off, show the advisor model, list the models this host supports, or pick one for this session.'
 
 /**
  * 解析 `/advisor` 的参数。
  * @param {string} rawInput 命令后的原文（含分隔空白）。
- * @returns {{action: 'status'|'on'|'off'|'reset'|'set'|'bad', provider?: string, model?: string, text?: string}} 解析结果。
+ * @returns {{action: 'status'|'on'|'off'|'reset'|'set'|'test'|'models'|'bad', provider?: string, model?: string, text?: string}} 解析结果。
  */
 export function parseAdvisorCommand(rawInput) {
   const text = typeof rawInput === 'string' ? rawInput.trim() : ''
@@ -32,6 +35,7 @@ export function parseAdvisorCommand(rawInput) {
   if (lower === 'off' || lower === 'disable' || lower === 'false' || lower === 'none') return { action: 'off' }
   if (lower === 'status' || lower === 'show') return { action: 'status' }
   if (lower === 'test' || lower === 'ping' || lower === 'check') return { action: 'test' }
+  if (lower === 'models' || lower === 'list' || lower === 'catalog') return { action: 'models' }
   if (lower === 'reset' || lower === 'default') return { action: 'reset' }
   // provider/model 形式；也接受只写 model（沿用当前 provider）。
   const slash = text.indexOf('/')
@@ -102,6 +106,7 @@ export function renderAdvisorStatus(state, isDefault = true) {
  * @param {(sessionId: string, patch: object) => object} io.writeSession 写会话覆盖。
  * @param {(sessionId: string) => void} io.resetSession 清会话覆盖。
  * @param {(patch: object) => Promise<boolean>} io.writeGlobal 写全局开关/路由。
+ * @param {() => Promise<{groups?: Array<object>, error?: string}>} [io.readCatalog] 读宿主模型目录。
  * @returns {object} CommandDefinition。
  */
 export function createAdvisorCommand(io) {
@@ -156,6 +161,21 @@ export function createAdvisorCommand(io) {
           text: `Advisor test failed · ${result?.route || `${current.provider}/${current.model}`} · ${result?.durationMs ?? 0}ms · ${detail}`,
         }
       }
+      if (parsed.action === 'models') {
+        if (typeof io.readCatalog !== 'function') {
+          return { kind: 'error', text: 'Advisor models: the model catalog is unavailable in this host.' }
+        }
+        const catalog = await io.readCatalog()
+        const groups = Array.isArray(catalog?.groups) ? catalog.groups : []
+        if (groups.length === 0) {
+          return {
+            kind: 'error',
+            text: `Advisor models: this host advertises no models (${catalog?.error ?? 'empty catalog'}).`,
+          }
+        }
+        const lines = ['Models this host supports (pick one with /advisor <provider>/<model>):', ...renderCatalogLines(groups)]
+        return { kind: 'success', text: lines.join('\n') }
+      }
       if (parsed.action === 'on') {
         if (!current.enabled) {
           const ok = await io.writeGlobal({ enabled: true })
@@ -190,7 +210,7 @@ export function createAdvisorCommand(io) {
       }
       return {
         kind: 'error',
-        text: `Unrecognized advisor argument "${parsed.text}". Use on, off, status, test, reset, or provider/model.`,
+        text: `Unrecognized advisor argument "${parsed.text}". Use on, off, status, test, models, reset, or provider/model.`,
       }
     },
   }

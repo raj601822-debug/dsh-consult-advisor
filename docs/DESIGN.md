@@ -22,7 +22,7 @@ After the three-entry hot updates and three collaboration strategies (`minimax` 
    - `src/runtime.js` aggregates metadata by `sessionId` and globally (capped at 500 sessions to avoid leakage); `tool.js` and `proactive.js` record automatically.
    - `src/probe.js` registers the read-only `GET /plugins/consult-advisor/stats` endpoint (same-origin/CSRF check), the settings "Runtime stats" card fetches and refreshes on demand, and `/advisor status` shows the same session stats.
 6. **Zero-dependency modular frontend (`client-src/` + `scripts/build-client.mjs`)**
-   - The original 1500-line single `client.js` was split into 7 focused source modules (`i18n` / `styles` / `catalog` / `browser` / `settings-section` / `model-menu` / `entry`), assembled deterministically into `client.js` by a dependency-free build script and verified byte-for-byte against the sources in `npm run check` and unit tests.
+   - The original 1500-line single `client.js` was split into 7 focused source modules (`i18n` / `styles` / `catalog` / `browser` / `settings-section` / `composer-capsule` / `entry`), assembled deterministically into `client.js` by a dependency-free build script and verified byte-for-byte against the sources in `npm run check` and unit tests.
 
 ---
 
@@ -41,6 +41,7 @@ This plugin uses [MiniMax Code advisor mode](https://code.minimax.io/docs/code/a
 | Source | Borrowed idea | Implementation here | Status |
 |---|---|---|---|
 | MiniMax Code (incl. v3.1.22) | Three-entry hot updates, full conversation forwarding, three-part prose review, `proactive` periodic patrol | `index.js` / `client.js` / `src/policy.js` / `src/proactive.js` | Implemented |
+| MiniMax Code 0.8.5 (now fully open source) | Final review before delivery (`createFinalReviewHook`), the dedicated review prompt family (silence-first + `NO_CONCERNS`), and the `<advisor-review>` tag | `src/final-review.js` / `src/review.js` / `src/policy.js` (`silent-review` mode) | Implemented |
 | Claude Code Advisor | In-session `/advisor` management, system prompt at tail to protect prefix cache, user-side brevity hint | `src/advisor-command.js` / `order: 10300` / `advisorBrevityHint` | Implemented |
 | OpenHands Critic | Improvement hints when the advisor's self-rated completeness falls below a threshold | `src/refinement.js` | **Experimental, frozen (off by default)** |
 | aider architect/editor | Separate reasoning and editing models | Not adopted (different responsibility boundary) | Explicitly rejected |
@@ -59,8 +60,10 @@ This plugin uses [MiniMax Code advisor mode](https://code.minimax.io/docs/code/a
 | `src/config.js` | Config normalization, preset/native top-level/main-model whitelist/self-consultation checks |
 | `src/conversation.js` | Event stream → full conversation (including `tool/call` arguments), `compact` compression, and window trimming |
 | `src/outbound.js` | Shared snapshot reading, redaction/credential rejection, trimming, and rendering for `tool.js` and `proactive.js` |
-| `src/policy.js` | Three-strategy system prompts (`minimax` / `breakthrough` / `proactive`), security emphasis, and brevity hints |
+| `src/policy.js` | Three-strategy system prompts (`minimax` / `breakthrough` / `proactive`) plus the dedicated review prompt family (`silent-review`), security emphasis, and brevity hints |
 | `src/proactive.js` | `agent/pre-step` periodic patrol engine and `plugin:consult-advisor` notice construction |
+| `src/review.js` | The two stage notes of the review prompt family, `NO_CONCERNS` outcome parsing, the `<advisor-review>` tag, and advice-text construction |
+| `src/final-review.js` | The `agent/turn-stopping` final-review engine (the DSH landing point of upstream `createFinalReviewHook`) and its loop guards |
 | `src/probe.js` | Connectivity probe, `POST /plugins/consult-advisor/test`, and read-only `GET /plugins/consult-advisor/stats` (origin/CSRF checks) |
 | `src/advisor-protocol.js` | Prose advice parsing (single outer fence stripping, O(1) byte truncation, Chinese/English verdict classification) |
 | `src/advisor-client.js` | Independent single-dispatch route, bounded consumption, cross-vendor multimodal fallback retry |
@@ -83,6 +86,7 @@ This plugin uses [MiniMax Code advisor mode](https://code.minimax.io/docs/code/a
 | Strategy prompt injection (`order: 10300`) | Full | Not guaranteed to reach the external main model; falls back to tool description | Depends on the main model |
 | Dynamic consecutive-failure reminder (`breakthrough`) | Full | DSH native tool event stream only | Depends on the main model |
 | `proactive` periodic patrol | Full | DSH native `agent/pre-step` only | Depends on the main model |
+| Final review before delivery (`finalReview`) | Full | DSH native `agent/turn-stopping` only | Depends on the main model |
 | Redaction, credential rejection, confirmation preview | Full | Full | Full |
 | Strong single-dispatch contract on the advisor side | `antigravity` + `cli` | `antigravity` + `cli` | Requires `allow-unverified` or a confirmed single-dispatch adapter |
 
@@ -97,6 +101,8 @@ This plugin uses [MiniMax Code advisor mode](https://code.minimax.io/docs/code/a
 
 ## Validation status
 
-- **Offline validation**: `npm test` (149/149) and `npm run check` are green, covering three strategies, tool argument passing and redaction/rejection, O(1) UTF-8 boundary truncation, Chinese verdicts, multimodal fallback, connectivity probe, global/session stats, UI interactions, and `client.js` build sync.
+- **Offline validation**: `npm test` (226/226) and `npm run check` are green, covering three strategies, the final review before delivery (advice handed back / `NO_CONCERNS` silence / no work no review / per-turn cap), the dedicated review prompt family and the `<advisor-review>` tag, tool argument passing and redaction/rejection, O(1) UTF-8 boundary truncation, Chinese verdicts, multimodal fallback, connectivity probe, global/session stats, UI interactions, `client.js` build sync, and the dsh-go native tool card, strip and panel.
 - **Real-machine acceptance (passed 2026-12-07)**: see [evaluation/V3-VALIDATION.md](../evaluation/V3-VALIDATION.md) — zero-schema-rejection load self-check on `DeepSeek Harness.exe`, plus a human-confirmed per-send `antigravity/gemini-4-hydrogen-medium` single dispatch (`attempts=1`), zero native tools (`toolSteps=0`), and a canary leak check (`canaryHeld=true`).
+- **Final review live validation (passed 2026-12-09)**: see [evaluation/FINAL-REVIEW-VALIDATION.md](../evaluation/FINAL-REVIEW-VALIDATION.md) — `agent/turn-stopping` really fires on a live host, the review request really goes out (`antigravity/gemini-4-neon`, 69.4s), the outcome is classified as `advice`, the `<advisor-review>` message enters the conversation, **the main model really rewrites its reply** (3 assistant messages), the turn is reviewed only once (`finalReviewStarts=1`), and there are no schema errors. The advisor's judgement caught two constraints quoted from the user and the case of file content posing as a user requirement.
+  - Known boundary: DSH's `turn-stopping` fires after the reply is committed, so the user sees the first reply and then the rewritten one in the same turn.
 - **Optional follow-up evaluation**: for a long-term effectiveness baseline, record `independent` / `restated` / `missed`, false positives, p90 latency, token usage, and human adoption rate on the main route using `evaluation/samples-v3.json`.

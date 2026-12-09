@@ -176,7 +176,11 @@ function createCatalogBrowserHelpers(h) {
             onClick: function (target) { return function () { onSelect(target) } }(entry),
           },
           h('span', { className: 'ca-menuItemName' }, entry.name),
-          selected ? h('span', { className: 'ca-menuCheck', 'aria-hidden': 'true' }, '✓') : null))
+          selected
+            ? h('span', { className: 'ca-menuCheck', 'aria-hidden': 'true' },
+              h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round' },
+                h('path', { d: 'M2.5 8.5l3.5 3.5 7-8' })))
+            : null))
         }
       }
       if (renderedCount === 0 && models.length > 0) {

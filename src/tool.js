@@ -14,6 +14,8 @@
 
 import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
 import { buildConversation } from './conversation.js'
+import { toolCard } from './dsh-go/card.js'
+import { advisorCardView } from './dsh-go/views.js'
 import { parseAdvisorOutput } from './advisor-protocol.js'
 import { PHASES, isNativeTopLevel, isPilotPreset, isSameModel, resolvePresetId } from './config.js'
 import { CONFIRM_LABEL, payloadHash, requestConsent } from './consent.js'
@@ -134,6 +136,9 @@ export function createTool(
     output: {
       schema: OUTPUT_SCHEMA,
       render: renderResult,
+      // DSH Go 原生工具卡：同一份结果在 dsh-go App 里画成卡片，其他主机忽略这个字段。
+      // presentationMeta 抛错会让整次工具调用失败，所以用 toolCard 包住，永不抛。
+      presentationMeta: toolCard(advisorCardView),
     },
     isConcurrencySafe: () => false,
     async execute(args, exec) {
@@ -345,7 +350,7 @@ export function createTool(
         const durationMs = Date.now() - startedAt
         if (response.status !== 'ok') {
           const rawCode = response.code ?? response.failure?.code
-          const code = typeof rawCode === 'string' && /^[A-Z0-9_]{1,64}$/.test(rawCode) ? rawCode : undefined
+          const code = typeof rawCode === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(rawCode) ? rawCode : undefined
           runtime.recordAdvisorCall?.(sessionId, {
             status: response.status,
             route,
@@ -359,7 +364,12 @@ export function createTool(
             httpStatus: Number.isInteger(response.failure?.status) ? response.failure.status : undefined,
             ...response.observation === undefined ? {} : { observation: response.observation },
           })
-          return buildResult(response.status, { reason: response.reason, route, durationMs })
+          return buildResult(response.status, {
+            reason: response.reason,
+            ...code === undefined ? {} : { code },
+            route,
+            durationMs,
+          })
         }
         if (response.observation !== undefined) {
           void writeDiag('route_observation', { route, observation: response.observation })

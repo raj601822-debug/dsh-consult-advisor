@@ -8,6 +8,7 @@
  */
 
 import { cutToBytes } from './redaction.js'
+import { ADVISOR_REVIEW_OPENING_TAG } from './review.js'
 
 /** 一条消息最多保留的文本字节（单条超长时截断，避免一条日志吃掉整个窗口）。 */
 const MAX_MESSAGE_BYTES = 24_000
@@ -134,7 +135,15 @@ export function buildConversation(events) {
       if (kind === 'plugin:consult-advisor') {
         const { text } = splitBlocks(message.content)
         if (text.trim().length > 0) {
-          messages.push({ role: 'tool', name: 'consult_advisor', content: clip(text).text, isError: false })
+          // 交付前审阅的建议用 <advisor-review> 标签包住（上游同款）：顾问看到自己
+          // 之前的建议时，要能把它与「用户真话」分开。
+          const isReview = text.trimStart().startsWith(ADVISOR_REVIEW_OPENING_TAG)
+          messages.push({
+            role: 'tool',
+            name: isReview ? 'advisor_review' : 'consult_advisor',
+            content: clip(text).text,
+            isError: false,
+          })
         }
         continue
       }

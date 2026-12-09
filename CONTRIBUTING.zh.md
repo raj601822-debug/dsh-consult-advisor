@@ -11,7 +11,7 @@
 git clone https://github.com/raj601822-debug/dsh-consult-advisor.git
 cd dsh-consult-advisor
 npm install          # 只装 devDependencies，运行时不依赖任何第三方包
-npm test             # 149 个离线单测
+npm test             # 226 个离线单测
 npm run check        # 前端产物同步校验 + 全文件语法检查
 npm run build:client # 改过 client-src/ 之后重新生成 client.js
 ```

@@ -11,10 +11,10 @@
 import { randomUUID } from 'node:crypto'
 
 import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
-import { parseAdvisorOutput } from './advisor-protocol.js'
-import { requestConsent } from './consent.js'
 import { buildConversation } from './conversation.js'
+import { requestConsent } from './consent.js'
 import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
+import { parseReviewOutcome, REVIEW_NOTE_PROACTIVE } from './review.js'
 import { makePhaseSignal } from './runtime.js'
 
 /** `notice` 摘要长度上限（对齐 DSH `CONTEXT_SUMMARY_MAX_CHARS = 120`）。 */
@@ -45,7 +45,6 @@ export function buildProactiveNoticeMessage(info) {
     '',
     '(Take this review seriously, verify concrete claims against firsthand evidence, and adjust if needed before continuing.)',
   ].join('\n')
-
   return Object.freeze({
     id: randomUUID(),
     role: 'user',
@@ -121,15 +120,17 @@ export function createProactivePreStep(deps) {
       if (!hasWork) return decision
 
       const contextMode = config.contextModeExplicit ? config.contextMode : 'compact'
-      const note = `\n\n[Proactive periodic review triggered automatically after ${everySteps} steps. Check alignment with the user's goal, spot drift or hidden errors, and flag only actionable risks.]`
+      // 阶段说明写在转录之后（上游 REVIEW_NOTES 的做法）：审阅族的 system prompt
+      // 逐字不变，两次审阅之间 provider 的前缀缓存才命中。
+      const note = REVIEW_NOTE_PROACTIVE
       const outbound = prepareAdvisorOutbound(conversation.messages, {
         contextMode,
         secretPolicy: config.secretPolicy,
         redactBeforeSend: config.redactBeforeSend,
         maxConversationBytes: config.maxConversationBytes,
         maxOutputTokens: config.maxOutputTokens,
-        phase: 'plan',
-        advisorMode: 'review',
+        phase: 'review',
+        advisorMode: 'silent-review',
         note,
       })
       if (outbound.blocked) return decision
@@ -172,7 +173,7 @@ export function createProactivePreStep(deps) {
           reasoningEffort: config.reasoningEffort,
           maxTokens: config.maxOutputTokens,
           reviewProfile: config.reviewProfile,
-          advisorMode: 'review',
+          advisorMode: 'silent-review',
           payloadText,
           images,
           signal: requestWindow.signal,
@@ -193,7 +194,7 @@ export function createProactivePreStep(deps) {
         ctx.logger?.warn?.('consult-advisor: 定时巡检跳过（%s）', response?.reason ?? response?.status ?? 'cancelled')
         return decision
       }
-      const parsed = parseAdvisorOutput(response.text)
+      const parsed = parseReviewOutcome(response.text)
       if (!parsed.ok) {
         runtime.recordAdvisorCall?.(sessionId, {
           status: 'invalid_output',
@@ -206,20 +207,22 @@ export function createProactivePreStep(deps) {
 
       runtime.recordAdvisorCall?.(sessionId, {
         status: 'ok',
-        verdict: parsed.verdict,
+        verdict: parsed.outcome,
         route,
         durationMs,
         usage: response.usage,
         proactive: true,
       })
       runtime.resetProactiveSteps(agent.session, true)
+      // 静默优先：顾问说 NO_CONCERNS 就不打扰主模型（上游审阅族的默认结局）。
+      if (parsed.outcome !== 'advice') return decision
       const notice = buildProactiveNoticeMessage({
         route,
         everySteps,
         step,
         advice: parsed.text,
         truncated: parsed.truncated || response.truncated === true,
-        verdict: parsed.verdict,
+        verdict: parsed.outcome,
       })
       const existing = Array.isArray(decision.messages) ? decision.messages : []
       return {

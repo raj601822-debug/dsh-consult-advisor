@@ -137,3 +137,43 @@ test('renderAdvisorStatus 关闭时给出一句提示', () => {
   assert.ok(renderAdvisorStatus({ ...GLOBAL, enabled: false }).includes('off'))
   assert.ok(renderAdvisorStatus({ enabled: true, provider: '', model: '' }).includes('no advisor model'))
 })
+
+test('/advisor models 列出宿主当前支持的模型', async () => {
+  const { command } = harness()
+  const withCatalog = createAdvisorCommand({
+    readConfig: () => GLOBAL,
+    readSession: () => ({}),
+    writeSession: () => ({}),
+    resetSession: () => {},
+    writeGlobal: async () => true,
+    readCatalog: async () => ({
+      groups: [
+        { id: 'qoder', name: 'Qoder', models: [{ provider: 'qoder', id: 'mmodel_latest', name: 'MMODEL Latest' }] },
+        { id: 'antigravity', name: 'Antigravity', models: [{ provider: 'antigravity', id: 'gemini-4-neon', name: 'Neon' }] },
+      ],
+    }),
+  })
+  const result = await withCatalog.handler({ ...session('s1'), rawInput: 'models' })
+  assert.equal(result.kind, 'success')
+  assert.ok(result.text.includes('qoder'))
+  assert.ok(result.text.includes('mmodel_latest'))
+  assert.ok(result.text.includes('antigravity'))
+  assert.ok(result.text.includes('/advisor <provider>/<model>'))
+  // 原来的命令对象没有 readCatalog 时也要给出明确错误而不是崩。
+  const without = await command.handler({ ...session('s1'), rawInput: 'models' })
+  assert.equal(without.kind, 'error')
+})
+
+test('/advisor models 在空目录时给出明确错误', async () => {
+  const cmd = createAdvisorCommand({
+    readConfig: () => GLOBAL,
+    readSession: () => ({}),
+    writeSession: () => ({}),
+    resetSession: () => {},
+    writeGlobal: async () => true,
+    readCatalog: async () => ({ groups: [], error: 'empty catalog' }),
+  })
+  const result = await cmd.handler({ ...session('s1'), rawInput: 'models' })
+  assert.equal(result.kind, 'error')
+  assert.ok(result.text.includes('empty catalog'))
+})

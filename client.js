@@ -1,7 +1,7 @@
 // GENERATED FILE — DO NOT EDIT DIRECTLY.
 // Edit modules in client-src/ and run `npm run build:client`.
 //
-// consult-advisor 的浏览器半边：设置页「顾问」小节 + 输入框模型菜单里的「顾问」入口。
+// consult-advisor 的浏览器半边：设置页「顾问」小节 + 对话框底部「顾问」胶囊与悬浮控制面板。
 // 零外部打包依赖，手写 lazy-CJS bundle（window.__ModuleLoader__.load），只 require('react')。
 window.__ModuleLoader__.load({
   id: 'dsh-consult-advisor',
@@ -48,6 +48,15 @@ window.__ModuleLoader__.load({
         strategyProactiveHint: '对齐 MiniMax Code v3.1.22 主动巡检模式：不交由主模型自主调用，由运行时每隔固定步数自动请顾问审阅进展并注入建议。',
         reviewEverySteps: '巡检间隔',
         reviewEveryStepsHint: '每隔多少步自动请顾问巡检一次（默认 10 步，可填 1–100）。',
+        finalReview: '交付前审阅',
+        finalReviewHint: '回合收尾时由运行时请顾问复核一次；有建议就让主模型改写回复（对齐上游 0.8.5 收尾审阅）。顾问没问题时保持沉默。',
+        finalReviewOn: '已开启',
+        finalReviewOff: '已关闭',
+        reviewRowTitle: '顾问审阅建议',
+        reviewTailRevised: '已按顾问意见修订',
+        reviewTailReceived: '已附顾问审阅意见',
+        reviewTailShow: '查看建议',
+        reviewTailHide: '收起',
         stepsUnit: '步',
         scope: '生效范围',
         scopeAll: '所有主模型',
@@ -94,6 +103,33 @@ window.__ModuleLoader__.load({
         menuFailed: '读取模型目录失败。',
         menuNotice: '开启后每次咨询将把对话上下文（含工具参数、工具结果与图片）发给所选顾问模型。',
         searchClear: '清空搜索',
+        capsuleLabel: '顾问',
+        capsuleAriaOn: '顾问已开启，点击打开设置面板',
+        capsuleAriaOff: '顾问未开启，点击打开设置面板',
+        capsuleAriaNoModel: '顾问已开启但未选择模型，点击选择模型',
+        capsuleModelPlaceholder: '尚未选择顾问模型',
+        capsuleChange: '更换',
+        capsulePick: '选择模型',
+        capsuleTestShort: '测活',
+        capsuleTestingShort: '测试中…',
+        capsuleAllModels: '全部主模型',
+        capsuleSelectedPrefix: '仅指定 ',
+        capsuleSelectedSuffix: ' 个',
+        capsuleManageMain: '勾选主模型',
+        capsuleMainModelsTitle: '适用主模型',
+        capsuleStatsPrefix: '本会话 ',
+        capsuleStatsCalls: ' 次',
+        capsuleStatsEmpty: '本会话尚无顾问调用',
+        capsuleClose: '关闭面板',
+        heroReadyPrefix: '顾问已就绪 · ',
+        heroPausedPrefix: '已暂停（记住上次：',
+        heroPausedSuffix: '）',
+        heroNoModel: '已开启 · 请先选择顾问模型',
+        heroOff: '未开启 · 可随时点右侧开关启用',
+        strategyMinimaxBrief: '关键节点主动复核',
+        strategyBreakthroughBrief: '遇难题或卡壳时会诊',
+        strategyProactiveBrief: '每隔固定步数自动巡检',
+        auxDisabledHint: '目标路由关闭了 allowAuxiliary，请在对应模型插件里放行，或改选其他顾问模型。',
         save: '保存',
         saving: '保存中…',
         saved: '已保存',
@@ -134,6 +170,15 @@ window.__ModuleLoader__.load({
         strategyProactiveHint: 'Matches MiniMax Code v3.1.22 proactive mode: the runtime automatically triggers an advisor review every N steps and injects advice into the conversation.',
         reviewEverySteps: 'Review interval',
         reviewEveryStepsHint: 'Run an automatic advisor review every N steps (default 10, range 1–100).',
+        finalReview: 'Final review',
+        finalReviewHint: 'At the end of a turn the runtime asks the advisor once; if there is advice the main model rewrites its reply (matches upstream 0.8.5 final review). The advisor stays silent when there is nothing to say.',
+        finalReviewOn: 'On',
+        finalReviewOff: 'Off',
+        reviewRowTitle: 'Advisor review',
+        reviewTailRevised: 'Revised after advisor review',
+        reviewTailReceived: 'Advisor review attached',
+        reviewTailShow: 'View advice',
+        reviewTailHide: 'Hide',
         stepsUnit: 'steps',
         scope: 'Active main models',
         scopeAll: 'All main models',
@@ -180,6 +225,33 @@ window.__ModuleLoader__.load({
         menuFailed: 'Could not read the model catalog.',
         menuNotice: 'While on, consultations send conversation context (tool arguments, tool results, and images included) to the chosen model.',
         searchClear: 'Clear search',
+        capsuleLabel: 'Advisor',
+        capsuleAriaOn: 'Advisor is on, click to open controls',
+        capsuleAriaOff: 'Advisor is off, click to open controls',
+        capsuleAriaNoModel: 'Advisor is on with no model selected, click to pick a model',
+        capsuleModelPlaceholder: 'No advisor model selected',
+        capsuleChange: 'Change',
+        capsulePick: 'Pick model',
+        capsuleTestShort: 'Test',
+        capsuleTestingShort: 'Testing…',
+        capsuleAllModels: 'All main models',
+        capsuleSelectedPrefix: 'Selected (',
+        capsuleSelectedSuffix: ')',
+        capsuleManageMain: 'Pick main',
+        capsuleMainModelsTitle: 'Target main models',
+        capsuleStatsPrefix: 'This chat ',
+        capsuleStatsCalls: ' calls',
+        capsuleStatsEmpty: 'No calls in this chat yet',
+        capsuleClose: 'Close panel',
+        heroReadyPrefix: 'Advisor ready · ',
+        heroPausedPrefix: 'Paused (last: ',
+        heroPausedSuffix: ')',
+        heroNoModel: 'Enabled · pick an advisor model',
+        heroOff: 'Off · toggle on anytime',
+        strategyMinimaxBrief: 'Reviews at key checkpoints',
+        strategyBreakthroughBrief: 'Consults on hard problems',
+        strategyProactiveBrief: 'Auto-reviews every N steps',
+        auxDisabledHint: 'Target route has allowAuxiliary disabled; enable it in that provider or choose another advisor model.',
         save: 'Save',
         saving: 'Saving…',
         saved: 'Saved',
@@ -196,91 +268,180 @@ window.__ModuleLoader__.load({
     // consult-advisor 前端样式与横向滚动辅助（由 scripts/build-client.mjs 拼入 client.js）。
 
     var CSS = [
-      '.ca-card{display:flex;flex-direction:column;gap:18px;padding:4px 0 8px}',
+      '@keyframes ca-pop-in{from{opacity:0;transform:translateY(4px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}',
+      // ---- 设置页基础排版与控件（对齐 DSH 原生设置设计令牌） ----
+      '.ca-card{display:flex;flex-direction:column;gap:16px;padding:4px 0 12px}',
       '.ca-row{display:flex;justify-content:space-between;align-items:center;gap:24px}',
-      '.ca-section{display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.2))}',
-      '.ca-title{font-size:14px;line-height:20px;font-weight:500}',
-      '.ca-hint{color:var(--dsw-alias-label-secondary,#777);margin-top:3px;font-size:12px;line-height:18px;max-width:560px}',
-      '.ca-notice{color:var(--dsw-alias-label-secondary,#777);font-size:12px;line-height:18px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));padding-top:12px}',
-      '.ca-switch{position:relative;display:inline-flex;flex:none;width:36px;height:20px;border-radius:10px;border:0;padding:0;cursor:pointer;background:rgba(127,127,127,.35);transition:background .15s}',
-      '.ca-switch[data-on="true"]{background:var(--dsw-alias-state-success-primary,#0a7)}',
+      '.ca-heroCard{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 14px;border-radius:var(--dsw-radius-md,12px);border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.24));background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2,rgba(127,127,127,.04)))}',
+      '.ca-heroCard[data-state="on"]{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4c78ff) 28%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-tertiary,rgba(76,120,255,.1)) 48%,var(--dsw-alias-settings-card-fill,transparent))}',
+      '.ca-heroCard[data-state="warn"]{border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#f59e0b) 35%,transparent)}',
+      '.ca-heroLeft{display:flex;align-items:flex-start;gap:10px;min-width:0;flex:1}',
+      '.ca-statusDot{flex:none;width:8px;height:8px;border-radius:50%;margin-top:6px;background:var(--dsw-alias-state-idle-primary,#888)}',
+      '.ca-statusDot[data-state="on"]{background:var(--dsw-alias-state-success-primary,#10b981);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-success-primary,#10b981) 20%,transparent)}',
+      '.ca-statusDot[data-state="warn"]{background:var(--dsw-alias-state-warn-primary,#f59e0b);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-warn-primary,#f59e0b) 20%,transparent)}',
+      '.ca-section{display:flex;flex-direction:column;gap:10px;padding-top:14px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.2))}',
+      '.ca-title{font-size:14px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary,inherit)}',
+      '.ca-hint{color:var(--dsw-alias-label-secondary,#777);margin-top:3px;font-size:12px;line-height:18px;max-width:600px}',
+      '.ca-notice{color:var(--dsw-alias-label-tertiary,#888);font-size:12px;line-height:18px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.25));padding-top:12px}',
+      '.ca-switch{position:relative;display:inline-flex;flex:none;width:36px;height:20px;border-radius:999px;border:0;padding:0;cursor:pointer;background:var(--dsw-alias-border-l3,rgba(127,127,127,.35));transition:background .15s}',
+      '.ca-switch[data-on="true"]{background:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-switch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4c78ff);outline-offset:2px}',
       '.ca-switch:disabled{opacity:.5;cursor:default}',
-      '.ca-knob{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s}',
+      '.ca-knob{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18);transition:transform .15s}',
       '.ca-switch[data-on="true"] .ca-knob{transform:translateX(16px)}',
-      '.ca-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;border:.5px solid var(--dsw-alias-border-l3,rgba(127,127,127,.4));background:transparent;color:inherit;font:inherit;font-size:12px;line-height:16px;padding:5px 10px;border-radius:6px;cursor:pointer;white-space:nowrap}',
+      '.ca-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;border:.5px solid var(--dsw-alias-border-l3,rgba(127,127,127,.35));background:transparent;color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:12px;line-height:16px;font-weight:500;padding:5px 11px;border-radius:var(--dsw-radius-sm,8px);cursor:pointer;white-space:nowrap;transition:background .12s,border-color .12s}',
       '.ca-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}',
       '.ca-btn:disabled{opacity:.45;cursor:default}',
-      '.ca-btnPrimary{border-color:var(--dsw-alias-state-business-primary,#0a7);color:var(--dsw-alias-state-business-primary,#0a7)}',
+      '.ca-btnPrimary{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4c78ff) 45%,transparent);background:var(--dsw-alias-state-business-tertiary,rgba(76,120,255,.1));color:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-btnPrimary:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-business-tertiary,rgba(76,120,255,.12)),var(--dsw-alias-state-business-primary,#4c78ff) 8%)}',
       '.ca-btnRow{display:flex;flex-wrap:wrap;align-items:center;gap:8px}',
-      '.ca-modelSummary{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:8px;border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.28));background:rgba(127,127,127,.04)}',
-      '.ca-modelSummaryMain{min-width:0;display:flex;flex-direction:column;gap:2px}',
-      '.ca-modelSummaryName{font-size:13px;line-height:18px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-      '.ca-modelSummarySub{font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary,#777);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-      '.ca-segGroup{display:inline-flex;flex-wrap:wrap;gap:6px}',
-      '.ca-segBtn{border:.5px solid var(--dsw-alias-border-l3,rgba(127,127,127,.35));background:transparent;color:inherit;font:inherit;font-size:12px;line-height:18px;padding:5px 12px;border-radius:6px;cursor:pointer;white-space:nowrap}',
-      '.ca-segBtn:hover:not(:disabled){background:rgba(127,127,127,.1)}',
-      '.ca-segBtn[data-active="true"]{background:var(--dsw-alias-state-business-primary,#0a7);color:#fff;border-color:transparent;font-weight:600}',
+      '.ca-modelSummary{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border-radius:var(--dsw-radius-md,10px);border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.26));background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.04))}',
+      '.ca-modelSummaryMain{min-width:0;flex:1 1 200px;display:flex;flex-direction:column;gap:2px}',
+      '.ca-modelSummaryName{font-size:13px;line-height:18px;font-weight:600;color:var(--dsw-alias-label-primary,inherit);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ca-modelSummarySub{font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#777);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ca-modeGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}',
+      '@media (max-width:640px){.ca-modeGrid{grid-template-columns:1fr}}',
+      '.ca-modeCard{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:9px 11px;border-radius:var(--dsw-radius-md,10px);border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.28));background:transparent;color:var(--dsw-alias-label-primary,inherit);font:inherit;text-align:left;cursor:pointer;transition:background .12s,border-color .12s}',
+      '.ca-modeCard:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1))}',
+      '.ca-modeCard[data-active="true"]{background:var(--dsw-alias-state-business-tertiary,rgba(76,120,255,.1));border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4c78ff) 55%,transparent)}',
+      '.ca-modeCard:disabled{opacity:.45;cursor:default}',
+      '.ca-modeTitle{font-size:13px;line-height:18px;font-weight:600;color:inherit}',
+      '.ca-modeCard[data-active="true"] .ca-modeTitle{color:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-modeDesc{font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary,#777)}',
+      '.ca-segGroup{display:inline-flex;flex-wrap:wrap;gap:4px;padding:3px;border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.08))}',
+      '.ca-segBtn{border:0;background:transparent;color:var(--dsw-alias-label-secondary,#777);font:inherit;font-size:12px;line-height:18px;padding:4px 11px;border-radius:var(--dsw-radius-xs,6px);cursor:pointer;white-space:nowrap;transition:background .12s,color .12s}',
+      '.ca-segBtn:hover:not(:disabled){color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08))}',
+      '.ca-segBtn[data-active="true"]{background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-state-business-primary,#4c78ff);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}',
       '.ca-segBtn:disabled{opacity:.45;cursor:default}',
-      '.ca-stepsRow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:8px;border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.24));background:rgba(127,127,127,.03)}',
+      '.ca-stepsRow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:var(--dsw-radius-sm,8px);border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.24));background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.03))}',
       '.ca-stepsInputWrap{display:inline-flex;align-items:center;gap:6px}',
-      '.ca-stepsInput{width:60px;font:inherit;font-size:12px;line-height:18px;padding:3px 6px;border-radius:5px;border:.5px solid var(--dsw-alias-border-l3,rgba(127,127,127,.4));background:transparent;color:inherit;text-align:center}',
-      '.ca-probeResult{font-size:12px;line-height:18px;padding:6px 10px;border-radius:6px;border:.5px solid transparent}',
-      '.ca-probeOk{color:var(--dsw-alias-state-success-primary,#0a7);background:rgba(10,167,119,.08);border-color:rgba(10,167,119,.25)}',
-      '.ca-probeFail{color:var(--dsw-alias-state-error-primary,#c33);background:rgba(204,51,51,.08);border-color:rgba(204,51,51,.25)}',
-      '.ca-probePending{color:var(--dsw-alias-label-secondary,#777);background:rgba(127,127,127,.07)}',
+      '.ca-stepsInput{width:56px;font:inherit;font-size:12px;line-height:18px;padding:3px 6px;border-radius:var(--dsw-radius-xs,5px);border:.5px solid var(--dsw-alias-border-l3,rgba(127,127,127,.4));background:transparent;color:inherit;text-align:center;font-variant-numeric:tabular-nums}',
+      '.ca-probeResult{font-size:12px;line-height:18px;padding:7px 10px;border-radius:var(--dsw-radius-sm,8px);border:.5px solid transparent;word-break:break-word}',
+      '.ca-probeOk{color:var(--dsw-alias-state-success-primary,#0a7);background:rgba(16,185,129,.09);border-color:rgba(16,185,129,.25)}',
+      '.ca-probeFail{color:var(--dsw-alias-state-error-primary,#c33);background:rgba(239,68,68,.09);border-color:rgba(239,68,68,.25)}',
+      '.ca-probePending{color:var(--dsw-alias-label-secondary,#777);background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.07))}',
       '.ca-statsGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}',
-      '.ca-statTile{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:8px;border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.24));background:rgba(127,127,127,.03)}',
+      '.ca-statTile{display:flex;flex-direction:column;gap:2px;padding:9px 11px;border-radius:var(--dsw-radius-sm,8px);border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.24));background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.03))}',
       '.ca-statLabel{font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary,#777)}',
-      '.ca-statValue{font-size:13px;line-height:18px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-      '.ca-statSub{font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#888);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ca-statValue{font-size:13px;line-height:18px;font-weight:600;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ca-statSub{font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#888);font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.ca-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}',
-      '.ca-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:999px;font-size:12px;line-height:16px;background:rgba(127,127,127,.12);border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.24))}',
+      '.ca-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:12px;line-height:16px;background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.12));border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.24))}',
       '.ca-chipRemove{border:0;background:transparent;color:inherit;cursor:pointer;font-size:13px;line-height:1;padding:0 2px;opacity:.7}',
       '.ca-chipRemove:hover{opacity:1}',
-      '.ca-inlinePicker{display:flex;flex-direction:column;border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:8px;overflow:hidden;max-height:290px;background:rgba(127,127,127,.02)}',
+      '.ca-inlinePicker{display:flex;flex-direction:column;border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:var(--dsw-radius-md,10px);overflow:hidden;max-height:300px;background:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.02))}',
       '.ca-error{color:var(--dsw-alias-state-error-primary,#c33);font-size:12px}',
-      '.ca-menuRow{display:flex;width:100%;height:34px;align-items:center;gap:6px;border:0;background:transparent;color:inherit;font:inherit;font-size:13px;line-height:20px;padding:0 8px;border-radius:var(--dsw-radius-md,6px);cursor:pointer;text-align:left}',
-      '.ca-menuRow:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}',
-      '.ca-menuRow:disabled{opacity:.5;cursor:default}',
-      '.ca-menuRowLabel{flex:none;color:var(--dsw-alias-label-primary,inherit)}',
-      '.ca-menuRowValue{flex:1;text-align:right;color:var(--dsw-alias-label-tertiary,#777);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-      '.ca-menuChevron{flex:none;font-size:12px;color:var(--dsw-alias-menu-icon,#888)}',
-      '.ca-menuWrap{display:flex;flex-direction:column;min-height:0;flex:1 1 auto;overflow:hidden;max-width:100%}',
-      '[role="menu"]:has(.ca-menuWrap[data-advisor-open="true"]) > :not(.ca-menuWrap):not(:has(.ca-menuWrap)):not([aria-hidden="true"]),',
-      '[role="menu"]:has(.ca-menuWrap[data-advisor-open="true"]) > :has(> .ca-menuWrap) > :not(.ca-menuWrap):not(:has(.ca-menuWrap)):not([aria-hidden="true"]){display:none!important}',
-      '.ca-menuTopBar{flex:none;display:flex;align-items:center;gap:8px}',
-      '.ca-menuTopBar .ca-menuRow{flex:1;min-width:0}',
-      '.ca-menuTopToggle{flex:none;display:inline-flex;align-items:center;gap:6px;padding-right:6px}',
-      '.ca-menuTopStatus{font-size:11px;color:var(--dsw-alias-label-secondary,#777);white-space:nowrap}',
-      '.ca-menuPanel{display:flex;flex-direction:column;min-height:0;width:min(340px,calc(100vw - 40px));max-width:100%;max-height:min(340px,calc(100dvh - 148px));overflow:hidden;margin-top:2px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.2))}',
-      '.ca-menuSticky{flex:0 0 auto;display:flex;flex-direction:column;gap:6px;padding:6px 4px;border-bottom:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.2))}',
-      '.ca-menuList{flex:1 1 auto;min-height:40px;overflow-y:auto;padding:4px 0 4px}',
+
+      // ---- 对话框底部工具栏胶囊（对齐 dsh-image-gen：conversation.input.right） ----
+      '.ca-capsuleWrap{position:relative;display:inline-flex;align-items:center;height:28px;min-width:0;max-width:100%}',
+      '.ca-capsule{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px 0 8px;border:1px solid var(--dsw-alias-border-l2,#e5e7eb);border-radius:14px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-secondary,#4b5563);font:inherit;font-size:13px;line-height:20px;cursor:pointer;transition:border-color .15s,background .15s,color .15s;-webkit-user-select:none;user-select:none}',
+      '.ca-capsule:hover:not(:disabled){border-color:var(--dsw-alias-label-dimmed,#9ca3af);color:var(--dsw-alias-label-primary,#111827)}',
+      '.ca-capsule:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4c78ff);outline-offset:1px}',
+      '.ca-capsule:disabled{opacity:.5;cursor:not-allowed}',
+      '.ca-capsule[aria-expanded="true"]{border-color:var(--dsw-alias-state-business-primary,#4c78ff);color:var(--dsw-alias-label-primary,#111827)}',
+      '.ca-capsule[data-state="on"]{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4c78ff) 38%,var(--dsw-alias-border-l2,#e5e7eb));color:var(--dsw-alias-label-primary,#111827)}',
+      '.ca-capsule[data-state="on"]:hover:not(:disabled),.ca-capsule[data-state="on"][aria-expanded="true"]{border-color:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-capsule[data-state="warn"]{border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#f59e0b) 55%,var(--dsw-alias-border-l2,#e5e7eb));color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#d97706))}',
+      '.ca-capsuleIcon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;color:var(--dsw-alias-label-tertiary,#6b7280);transition:color .15s}',
+      '.ca-capsule[data-state="on"] .ca-capsuleIcon,.ca-capsule[aria-expanded="true"] .ca-capsuleIcon{color:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-capsule[data-state="warn"] .ca-capsuleIcon{color:var(--dsw-alias-state-warn-primary,#f59e0b)}',
+      '.ca-capsuleProvider{display:inline-flex;align-items:center;gap:4px;max-width:150px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ca-capsuleLabel{flex:none;white-space:nowrap}',
+      '.ca-capsuleModel{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#6b7280);font-size:12px}',
+      '.ca-capsuleCaret{flex:none;display:inline-flex;align-items:center;justify-content:center;transition:transform .15s}',
+      '.ca-capsuleCaretOpen{transform:rotate(180deg)}',
+      '@container (max-width:700px){.ca-capsuleCaret{display:none}.ca-capsule{padding:0 7px 0 6px}}',
+      '@container (max-width:520px){.ca-capsuleModel{display:none}}',
+
+      // ---- 胶囊弹出菜单（对齐 dsh-image-gen .dsh-ig-pill-menu） ----
+      '.ca-popover{position:fixed;z-index:1000;min-width:276px;width:min(336px,calc(100vw - 24px));max-height:min(450px,calc(100vh - 48px));display:flex;flex-direction:column;padding:6px;border:1px solid var(--dsw-alias-border-l2,#e5e7eb);border-radius:12px;background:var(--dsw-alias-bg-layer-3,#fff);box-shadow:0 12px 32px rgba(0,0,0,.16),0 2px 8px rgba(0,0,0,.08);color:var(--dsw-alias-label-primary,#111827);overflow:hidden;animation:ca-pop-in .14s ease-out;--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2,rgba(127,127,127,.3));--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2,rgba(127,127,127,.5))}',
+      '.ca-popHeader{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px 6px;border-bottom:.5px solid var(--dsw-alias-border-l2,#e5e7eb)}',
+      '.ca-popHeaderLeft{display:flex;align-items:center;gap:6px;min-width:0;flex:1}',
+      '.ca-popBackBtn{display:inline-flex;align-items:center;gap:4px;border:0;background:transparent;color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:12.5px;font-weight:600;padding:3px 6px 3px 2px;border-radius:8px;cursor:pointer}',
+      '.ca-popBackBtn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1))}',
+      '.ca-popTitle{font-size:11px;line-height:16px;font-weight:600;color:var(--dsw-alias-label-tertiary,#6b7280);white-space:nowrap}',
+      '.ca-popBadge{font-size:11px;line-height:16px;padding:1px 7px;border-radius:999px;font-weight:500;white-space:nowrap;background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.1));color:var(--dsw-alias-label-secondary,#6b7280)}',
+      '.ca-popBadge[data-state="on"]{background:rgba(76,120,255,.1);color:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-popBadge[data-state="warn"]{background:var(--dsw-alias-state-warn-tertiary,rgba(245,158,11,.14));color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#d97706))}',
+      '.ca-popHeaderRight{flex:none;display:inline-flex;align-items:center;gap:6px}',
+      '.ca-popBody{flex:1 1 auto;min-height:0;overflow-y:auto;padding:4px 0 2px;display:flex;flex-direction:column;gap:4px}',
+      '.ca-pillOptionRow{display:flex;align-items:center;gap:4px;border-radius:8px}',
+      '.ca-pillOption{display:flex;flex:1;min-width:0;align-items:center;gap:9px;padding:7px 8px;border:0;border-radius:8px;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer;transition:background .12s}',
+      '.ca-pillOption:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,#f3f4f6)}',
+      '.ca-pillOption:disabled{opacity:.6;cursor:default}',
+      '.ca-pillOption:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4c78ff);outline-offset:-2px}',
+      '.ca-pillOptionActive{background:rgba(76,120,255,.1)}',
+      '.ca-pillDot{flex:none;width:7px;height:7px;border-radius:50%}',
+      '.ca-pillDotOk{background:#22c55e}',
+      '.ca-pillDotMissing{background:#9ca3af}',
+      '.ca-pillDotWarn{background:#f59e0b}',
+      '.ca-pillDotNeutral{background:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-pillOptionText{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}',
+      '.ca-pillOptionName{font-size:12.5px;font-weight:500;color:var(--dsw-alias-label-primary,#111827);line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ca-pillOptionSub{font-size:11px;color:var(--dsw-alias-label-tertiary,#6b7280);line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ca-popModelActions{flex:none;display:inline-flex;align-items:center;gap:4px;padding-right:4px}',
+      '.ca-popMiniBtn{border:1px solid var(--dsw-alias-border-l2,#e5e7eb);background:transparent;color:var(--dsw-alias-label-secondary,#4b5563);font:inherit;font-size:11px;line-height:16px;font-weight:500;padding:2px 8px;border-radius:999px;cursor:pointer;white-space:nowrap;transition:background .12s,border-color .12s,color .12s}',
+      '.ca-popMiniBtn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,#f3f4f6);color:var(--dsw-alias-label-primary,#111827)}',
+      '.ca-popMiniBtn:disabled{opacity:.45;cursor:default}',
+      '.ca-popMiniBtnPrimary{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4c78ff) 45%,transparent);background:rgba(76,120,255,.1);color:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-popSection{display:flex;flex-direction:column;gap:5px;padding:6px 6px 4px;border-top:.5px solid var(--dsw-alias-border-l2,#e5e7eb)}',
+      '.ca-popSectionHead{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#6b7280);font-weight:600}',
+      '.ca-popSeg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;padding:2px;border-radius:8px;background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.08))}',
+      '.ca-popSegTwo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;padding:2px;border-radius:8px;background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.08))}',
+      '.ca-popSegBtn{border:0;background:transparent;color:var(--dsw-alias-label-secondary,#6b7280);font:inherit;font-size:12px;line-height:18px;font-weight:500;padding:4px 6px;border-radius:6px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;transition:background .12s,color .12s}',
+      '.ca-popSegBtn:hover:not(:disabled){color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08))}',
+      '.ca-popSegBtn[data-active="true"]{background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-state-business-primary,#4c78ff);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}',
+      '.ca-popSegBtn:disabled{opacity:.45;cursor:default}',
+      '.ca-popFooter{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px 2px;border-top:.5px solid var(--dsw-alias-border-l2,#e5e7eb);font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#6b7280);font-variant-numeric:tabular-nums}',
+      '.ca-popPickerWrap{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}',
+
+      // ---- 共用模型浏览器列表样式 ----
+      '.ca-menuSticky{flex:0 0 auto;display:flex;flex-direction:column;gap:6px;padding:6px 4px;border-bottom:.5px solid var(--dsw-alias-border-l2,#e5e7eb)}',
+      '.ca-menuList{flex:1 1 auto;min-height:48px;overflow-y:auto;padding:4px 0 2px}',
       '.ca-menuSearchWrap{position:relative;display:flex;align-items:center}',
-      '.ca-menuSearch{width:100%;box-sizing:border-box;font:inherit;font-size:12px;line-height:18px;padding:5px 26px 5px 8px;border-radius:var(--dsw-radius-md,6px);border:.5px solid var(--dsw-alias-border-l3,rgba(127,127,127,.3));background:transparent;color:inherit;outline:none}',
-      '.ca-menuSearch:focus{border-color:var(--dsw-alias-state-business-primary,#0a7)}',
-      '.ca-menuSearchClear{position:absolute;right:4px;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border:0;border-radius:50%;background:transparent;color:var(--dsw-alias-label-secondary,#777);cursor:pointer;font-size:13px;line-height:1}',
-      '.ca-menuSearchClear:hover{background:rgba(127,127,127,.14)}',
+      '.ca-menuSearch{width:100%;box-sizing:border-box;font:inherit;font-size:12px;line-height:18px;padding:5px 28px 5px 9px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,#e5e7eb);background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.05));color:inherit;outline:none}',
+      '.ca-menuSearch:focus{border-color:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-menuSearchClear{position:absolute;right:5px;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border:0;border-radius:50%;background:transparent;color:var(--dsw-alias-label-secondary,#777);cursor:pointer;font-size:13px;line-height:1}',
+      '.ca-menuSearchClear:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14))}',
       '.ca-menuEffortBar{flex:1;min-width:0;display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow-x:auto;overflow-y:hidden;padding:2px 0;--dsh-scrollbar-width:4px}',
-      '.ca-menuEffortLabel{flex:none;font-size:11px;color:var(--dsw-alias-label-secondary,#777);margin-right:2px;white-space:nowrap}',
-      '.ca-menuEffortPill{flex:none;white-space:nowrap;border:.5px solid var(--dsw-alias-border-l3,rgba(127,127,127,.32));background:transparent;color:inherit;font:inherit;font-size:11px;line-height:16px;padding:2px 7px;border-radius:5px;cursor:pointer}',
-      '.ca-menuEffortPill:hover:not(:disabled){background:rgba(127,127,127,.12)}',
-      '.ca-menuEffortPill[data-selected="true"]{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.18));font-weight:600;border-color:var(--dsw-alias-label-primary,#333)}',
+      '.ca-menuEffortLabel{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary,#6b7280);margin-right:2px;white-space:nowrap;font-weight:600}',
+      '.ca-menuEffortPill{flex:none;white-space:nowrap;border:1px solid var(--dsw-alias-border-l2,#e5e7eb);background:transparent;color:inherit;font:inherit;font-size:11px;line-height:16px;padding:2px 8px;border-radius:999px;cursor:pointer}',
+      '.ca-menuEffortPill:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}',
+      '.ca-menuEffortPill[data-selected="true"]{background:rgba(76,120,255,.1);color:var(--dsw-alias-state-business-primary,#4c78ff);font-weight:600;border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4c78ff) 45%,transparent)}',
       '.ca-menuEffortPill:disabled{opacity:.45;cursor:default}',
       '.ca-hStrip{display:flex;align-items:center;gap:2px;min-width:0}',
       '.ca-scrollBtn{flex:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:22px;border:0;border-radius:4px;background:transparent;color:var(--dsw-alias-label-secondary,#777);cursor:pointer;font-size:13px;line-height:1;padding:0}',
-      '.ca-scrollBtn:hover{background:rgba(127,127,127,.14);color:inherit}',
+      '.ca-scrollBtn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14));color:inherit}',
       '.ca-menuTabs{flex:1;min-width:0;display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow-x:auto;overflow-y:hidden;padding:2px 0;--dsh-scrollbar-width:4px}',
-      '.ca-menuTab{flex:none;white-space:nowrap;border:.5px solid transparent;background:rgba(127,127,127,.08);color:var(--dsw-alias-label-secondary,#777);font:inherit;font-size:11px;line-height:16px;padding:3px 9px;border-radius:5px;cursor:pointer}',
-      '.ca-menuTab:hover{background:rgba(127,127,127,.16);color:inherit}',
-      '.ca-menuTab[data-active="true"]{background:var(--dsw-alias-state-business-primary,#0a7);color:#fff;font-weight:600;border-color:transparent}',
-      '.ca-menuGroupLabel{font-size:11px;line-height:16px;font-weight:600;color:var(--dsw-alias-label-tertiary,#888);padding:6px 8px 2px 10px}',
-      '.ca-menuItem{display:flex;width:100%;min-height:32px;align-items:center;gap:8px;border:0;border-radius:var(--dsw-radius-md,6px);background:transparent;color:inherit;font:inherit;font-size:13px;line-height:18px;padding:5px 8px;cursor:pointer;text-align:left}',
-      '.ca-menuItem:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}',
-      '.ca-menuItem[data-selected="true"]{background:rgba(127,127,127,.08);color:var(--dsw-alias-label-primary,inherit);font-weight:600}',
+      '.ca-menuTab{flex:none;white-space:nowrap;border:0;background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.08));color:var(--dsw-alias-label-secondary,#6b7280);font:inherit;font-size:11px;line-height:16px;padding:3px 9px;border-radius:6px;cursor:pointer}',
+      '.ca-menuTab:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.16));color:inherit}',
+      '.ca-menuTab[data-active="true"]{background:var(--dsw-alias-state-business-primary,#4c78ff);color:#fff;font-weight:600}',
+      '.ca-menuGroupLabel{font-size:11px;line-height:16px;font-weight:600;color:var(--dsw-alias-label-tertiary,#6b7280);padding:6px 8px 2px}',
+      '.ca-menuItem{display:flex;width:100%;align-items:center;gap:9px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;font-size:12.5px;line-height:18px;padding:7px 8px;cursor:pointer;text-align:left}',
+      '.ca-menuItem:hover{background:var(--dsw-alias-interactive-bg-hover,#f3f4f6)}',
+      '.ca-menuItem[data-selected="true"]{background:rgba(76,120,255,.1);color:var(--dsw-alias-label-primary,inherit);font-weight:500}',
       '.ca-menuItemProvider{flex:none;color:var(--dsw-alias-label-tertiary,#999);font-size:12px}',
-      '.ca-menuItemName{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-      '.ca-menuCheck{flex:none;font-size:12px;color:var(--dsw-alias-label-primary,inherit)}',
-      '.ca-menuNotice{flex:none;color:var(--dsw-alias-label-secondary,#777);font-size:11px;line-height:15px;padding:6px 8px 2px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.15))}',
+      '.ca-menuItemName{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ca-menuCheck{flex:none;display:inline-flex;align-items:center;color:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-menuNotice{flex:none;color:var(--dsw-alias-label-tertiary,#6b7280);font-size:11px;line-height:15px;padding:4px 6px}',
+      '.ca-reviewRow{min-width:0;margin:2px 0}',
+      '.ca-reviewRowBtn{display:flex;align-items:center;width:100%;min-width:0;gap:6px;padding:0;border:0;background:none;color:var(--dsw-alias-label-secondary,#4b5563);font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(24px + var(--dsh-content-font-delta,0px));text-align:left;cursor:pointer}',
+      '.ca-reviewRowBtn:hover{color:var(--dsw-alias-label-primary,inherit)}',
+      '.ca-reviewIcon{flex:none;color:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-reviewTitle{flex:none;font-weight:500}',
+      '.ca-reviewSep{flex:none;width:2px;height:2px;margin:0 2px;border-radius:1px;background:var(--dsw-alias-label-caption,#9ca3af)}',
+      '.ca-reviewRoute{flex:none;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#6b7280);font-size:12px}',
+      '.ca-reviewPreview{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#6b7280);font-size:12.5px}',
+      '.ca-reviewChevron{flex:none;color:var(--dsw-alias-label-secondary,#6b7280);transition:transform .12s ease}',
+      '.ca-reviewBody{box-sizing:border-box;width:calc(100% - 20px);max-height:200px;margin:4px 0 6px 20px;padding:10px 12px;overflow:auto;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-markdown-code-block,rgba(127,127,127,.08));color:var(--dsw-alias-label-secondary,#374151);font-size:12.5px;line-height:18px;white-space:pre-wrap;word-break:break-word}',
+      '.ca-revisionTail{display:flex;flex-direction:column;gap:6px;padding:7px 10px;border:1px solid var(--dsw-alias-line-secondary,rgba(127,127,127,.18));border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.04));font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#4b5563)}',
+      '.ca-revisionHeader{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}',
+      '.ca-revisionLabel{font-weight:500;color:var(--dsw-alias-label-primary,inherit)}',
+      '.ca-revisionRoute{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#6b7280)}',
+      '.ca-revisionCount{color:var(--dsw-alias-label-tertiary,#6b7280);font-variant-numeric:tabular-nums}',
+      '.ca-revisionToggle{margin-left:auto;padding:1px 8px;border:1px solid var(--dsw-alias-line-secondary,rgba(127,127,127,.24));border-radius:999px;background:none;color:var(--dsw-alias-label-secondary,#4b5563);font:inherit;font-size:11.5px;line-height:18px;cursor:pointer}',
+      '.ca-revisionToggle:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1));color:var(--dsw-alias-label-primary,inherit)}',
+      '.ca-revisionBody{padding:8px 10px;border-radius:8px;background:var(--dsw-alias-markdown-code-block,rgba(127,127,127,.08));color:var(--dsw-alias-label-secondary,#374151);font-size:12.5px;line-height:18px;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto}',
     ].join('')
 
     function ensureCss() {
@@ -357,6 +518,21 @@ window.__ModuleLoader__.load({
       var p = typeof provider === 'string' ? provider.trim().toLowerCase() : ''
       var m = typeof model === 'string' ? model.trim() : ''
       return p !== '' && m !== '' ? p + '/' + m : ''
+    }
+
+    function resolveAdvisorRoute(value) {
+      var p = value && typeof value.provider === 'string' ? value.provider.trim() : ''
+      var m = value && typeof value.model === 'string' ? value.model.trim() : ''
+      if (p !== '' && m !== '') return { provider: p, model: m }
+      var rawRoute = value && typeof value.route === 'string' ? value.route.trim() : ''
+      var slash = rawRoute.indexOf('/')
+      if (slash > 0 && slash < rawRoute.length - 1) {
+        return {
+          provider: p || rawRoute.slice(0, slash).trim(),
+          model: m || rawRoute.slice(slash + 1).trim(),
+        }
+      }
+      return { provider: p, model: m }
     }
 
     function normalizeStringList(raw) {
@@ -698,7 +874,11 @@ window.__ModuleLoader__.load({
                 onClick: function (target) { return function () { onSelect(target) } }(entry),
               },
               h('span', { className: 'ca-menuItemName' }, entry.name),
-              selected ? h('span', { className: 'ca-menuCheck', 'aria-hidden': 'true' }, '✓') : null))
+              selected
+                ? h('span', { className: 'ca-menuCheck', 'aria-hidden': 'true' },
+                  h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round' },
+                    h('path', { d: 'M2.5 8.5l3.5 3.5 7-8' })))
+                : null))
             }
           }
           if (renderedCount === 0 && models.length > 0) {
@@ -836,14 +1016,16 @@ window.__ModuleLoader__.load({
         var writable = snapshot === undefined || snapshot === null || snapshot.writable !== false
         var form = getForm()
         var enabled = value.enabled === true
-        var provider = typeof value.provider === 'string' ? value.provider : ''
-        var model = typeof value.model === 'string' ? value.model : ''
+        var resolvedRoute = resolveAdvisorRoute(value)
+        var provider = resolvedRoute.provider
+        var model = resolvedRoute.model
         var effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort : ''
         var strategy = value.strategy === 'breakthrough' || value.strategy === 'proactive' ? value.strategy : 'minimax'
         var reviewEverySteps = typeof value.reviewEverySteps === 'number' && Number.isFinite(value.reviewEverySteps) && value.reviewEverySteps >= 1
           ? Math.min(100, Math.round(value.reviewEverySteps))
           : 10
         var scopeMode = value.scope === 'selected' ? 'selected' : 'all'
+        var finalReview = value.finalReview !== false
         var mainModels = normalizeStringList(value.mainModels)
 
         var catalogState = useState({ status: 'loading', groups: [], error: undefined })
@@ -879,7 +1061,7 @@ window.__ModuleLoader__.load({
         var setMainSelectedTab = mainTabState[1]
 
         // 测活状态
-        var probeState = useState({ status: 'idle', message: '' })
+        var probeState = useState({ status: 'idle', message: '', code: '' })
         var probe = probeState[0]
         var setProbe = probeState[1]
 
@@ -939,36 +1121,38 @@ window.__ModuleLoader__.load({
           var ops = [
             { op: 'set', path: ['provider'], value: entry.provider },
             { op: 'set', path: ['model'], value: entry.id },
+            { op: 'set', path: ['route'], value: entry.provider + '/' + entry.id },
           ]
           if (!enabled) ops.push({ op: 'set', path: ['enabled'], value: true })
           if (effort !== '' && entry.reasoning !== null && typeof entry.reasoning === 'object' && Array.isArray(entry.reasoning.efforts)) {
             var supported = entry.reasoning.efforts.some(function (lvl) { return lvl && lvl.id === effort })
             if (!supported) ops.push({ op: 'set', path: ['reasoningEffort'], value: '' })
           }
-          setProbe({ status: 'idle', message: '' })
+          setProbe({ status: 'idle', message: '', code: '' })
           setPickerOpen(false)
           setQuery('')
           runOps(ops)
         }
 
         var onClearModel = function () {
-          setProbe({ status: 'idle', message: '' })
+          setProbe({ status: 'idle', message: '', code: '' })
           runOps([
             { op: 'set', path: ['provider'], value: '' },
             { op: 'set', path: ['model'], value: '' },
+            { op: 'set', path: ['route'], value: '' },
             { op: 'set', path: ['reasoningEffort'], value: '' },
             { op: 'set', path: ['enabled'], value: false },
           ])
         }
 
         var onPickEffort = function (nextEffort) {
-          setProbe({ status: 'idle', message: '' })
+          setProbe({ status: 'idle', message: '', code: '' })
           runOps([{ op: 'set', path: ['reasoningEffort'], value: nextEffort }])
         }
 
         var onTestAdvisor = function () {
           if (!hasModel || probe.status === 'pending') return
-          setProbe({ status: 'pending', message: t.testingBtn })
+          setProbe({ status: 'pending', message: t.testingBtn, code: '' })
           postProbe({
             provider: provider,
             model: model,
@@ -981,18 +1165,19 @@ window.__ModuleLoader__.load({
               var parts = [t.testOk]
               if (sec !== '') parts.push(sec)
               if (result.replyPreview) parts.push('"' + result.replyPreview + '"')
-              setProbe({ status: 'ok', message: parts.join(' · ') })
+              setProbe({ status: 'ok', message: parts.join(' · '), code: '' })
               return
             }
             if (result && result.status === 'no_endpoint') {
-              setProbe({ status: 'fail', message: t.testNoEndpoint })
+              setProbe({ status: 'fail', message: t.testNoEndpoint, code: 'no_endpoint' })
               return
             }
-            var detail = [result && result.reason, result && result.code, result && result.httpStatus].filter(Boolean).join(' / ')
+            var errCode = result && typeof result.code === 'string' ? result.code : ''
+            var detail = [result && result.reason, errCode, result && result.httpStatus].filter(Boolean).join(' / ')
             var errSec = result && typeof result.durationMs === 'number' && result.durationMs > 0
               ? ' · ' + result.durationMs + 'ms'
               : ''
-            setProbe({ status: 'fail', message: t.testFail + errSec + (detail ? ' · ' + detail : '') })
+            setProbe({ status: 'fail', message: t.testFail + errSec + (detail ? ' · ' + detail : ''), code: errCode })
           })
         }
 
@@ -1025,6 +1210,10 @@ window.__ModuleLoader__.load({
           if (nextScope === scopeMode) return
           if (nextScope === 'selected' && mainModels.length === 0) setMainPickerOpen(true)
           runOps([{ op: 'set', path: ['scope'], value: nextScope }])
+        }
+
+        var onToggleFinalReview = function () {
+          runOps([{ op: 'set', path: ['finalReview'], value: !finalReview }])
         }
 
         var onToggleMainModel = function (entry) {
@@ -1093,20 +1282,31 @@ window.__ModuleLoader__.load({
           : currentDisplay
         var summarySub = hasModel ? (provider + '/' + model) : t.modelHint
 
+        var heroState = !enabled ? 'off' : (hasModel ? 'on' : 'warn')
+        var heroTitle = enabled
+          ? (hasModel ? (t.heroReadyPrefix + currentDisplay) : t.heroNoModel)
+          : (hasModel ? (t.heroPausedPrefix + currentDisplay + t.heroPausedSuffix) : t.heroOff)
+
         var probeNode = null
         if (probe.status !== 'idle') {
           var probeClass = probe.status === 'ok'
             ? 'ca-probeResult ca-probeOk'
             : (probe.status === 'fail' ? 'ca-probeResult ca-probeFail' : 'ca-probeResult ca-probePending')
-          probeNode = h('div', { className: probeClass, role: 'status', 'data-probe-status': probe.status }, probe.message)
+          probeNode = h('div', { className: probeClass, role: 'status', 'data-probe-status': probe.status },
+            probe.message,
+            probe.code === 'AUX_DISABLED'
+              ? h('div', { style: { marginTop: '4px', opacity: 0.9 } }, t.auxDisabledHint)
+              : null)
         }
 
         return h('div', { className: 'ca-card' },
-          // 1. 总开关
-          h('div', { className: 'ca-row' },
-            h('div', null,
-              h('div', { className: 'ca-title' }, t.enabled),
-              h('div', { className: 'ca-hint' }, unavailable ? t.unavailable : t.enabledHint)),
+          // 1. 状态总览卡 + 全局开关
+          h('div', { className: 'ca-heroCard', 'data-state': heroState },
+            h('div', { className: 'ca-heroLeft' },
+              h('span', { className: 'ca-statusDot', 'data-state': heroState, 'aria-hidden': 'true' }),
+              h('div', null,
+                h('div', { className: 'ca-title' }, heroTitle),
+                h('div', { className: 'ca-hint' }, unavailable ? t.unavailable : t.enabledHint))),
             h('button', {
               type: 'button',
               className: 'ca-switch',
@@ -1159,38 +1359,43 @@ window.__ModuleLoader__.load({
 
           // 3. 协作模式三档切换（节点把关 / 疑难会诊 / 定时巡检）
           h('div', { className: 'ca-section' },
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title' }, t.strategy),
-                h('div', { className: 'ca-hint' },
-                  strategy === 'proactive'
-                    ? t.strategyProactiveHint
-                    : (strategy === 'breakthrough' ? t.strategyBreakthroughHint : t.strategyMinimaxHint))),
-              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.strategy },
-                h('button', {
-                  type: 'button',
-                  className: 'ca-segBtn',
-                  'data-strategy': 'minimax',
-                  'data-active': strategy === 'minimax' ? 'true' : 'false',
-                  disabled: disabled,
-                  onClick: function () { onPickStrategy('minimax') },
-                }, t.strategyMinimax),
-                h('button', {
-                  type: 'button',
-                  className: 'ca-segBtn',
-                  'data-strategy': 'breakthrough',
-                  'data-active': strategy === 'breakthrough' ? 'true' : 'false',
-                  disabled: disabled,
-                  onClick: function () { onPickStrategy('breakthrough') },
-                }, t.strategyBreakthrough),
-                h('button', {
-                  type: 'button',
-                  className: 'ca-segBtn',
-                  'data-strategy': 'proactive',
-                  'data-active': strategy === 'proactive' ? 'true' : 'false',
-                  disabled: disabled,
-                  onClick: function () { onPickStrategy('proactive') },
-                }, t.strategyProactive))),
+            h('div', null,
+              h('div', { className: 'ca-title' }, t.strategy),
+              h('div', { className: 'ca-hint' },
+                strategy === 'proactive'
+                  ? t.strategyProactiveHint
+                  : (strategy === 'breakthrough' ? t.strategyBreakthroughHint : t.strategyMinimaxHint))),
+            h('div', { className: 'ca-modeGrid', role: 'group', 'aria-label': t.strategy },
+              h('button', {
+                type: 'button',
+                className: 'ca-modeCard',
+                'data-strategy': 'minimax',
+                'data-active': strategy === 'minimax' ? 'true' : 'false',
+                disabled: disabled,
+                onClick: function () { onPickStrategy('minimax') },
+              },
+              h('span', { className: 'ca-modeTitle' }, t.strategyMinimax),
+              h('span', { className: 'ca-modeDesc' }, t.strategyMinimaxBrief)),
+              h('button', {
+                type: 'button',
+                className: 'ca-modeCard',
+                'data-strategy': 'breakthrough',
+                'data-active': strategy === 'breakthrough' ? 'true' : 'false',
+                disabled: disabled,
+                onClick: function () { onPickStrategy('breakthrough') },
+              },
+              h('span', { className: 'ca-modeTitle' }, t.strategyBreakthrough),
+              h('span', { className: 'ca-modeDesc' }, t.strategyBreakthroughBrief)),
+              h('button', {
+                type: 'button',
+                className: 'ca-modeCard',
+                'data-strategy': 'proactive',
+                'data-active': strategy === 'proactive' ? 'true' : 'false',
+                disabled: disabled,
+                onClick: function () { onPickStrategy('proactive') },
+              },
+              h('span', { className: 'ca-modeTitle' }, t.strategyProactive),
+              h('span', { className: 'ca-modeDesc' }, t.strategyProactiveBrief))),
             strategy === 'proactive'
               ? h('div', { className: 'ca-stepsRow', 'data-proactive-steps': 'true' },
                 h('div', null,
@@ -1221,6 +1426,24 @@ window.__ModuleLoader__.load({
                     }),
                     h('span', { className: 'ca-hint', style: { marginTop: 0 } }, t.stepsUnit))))
               : null),
+
+          // 3.5 交付前收尾审阅开关（上游 0.8.5 final review）
+          h('div', { className: 'ca-section' },
+            h('div', { className: 'ca-row' },
+              h('div', null,
+                h('div', { className: 'ca-title' }, t.finalReview),
+                h('div', { className: 'ca-hint' }, t.finalReviewHint)),
+              h('button', {
+                type: 'button',
+                className: 'ca-switch',
+                role: 'switch',
+                'aria-checked': finalReview,
+                'data-on': finalReview ? 'true' : 'false',
+                'data-final-review': finalReview ? 'true' : 'false',
+                'aria-label': t.finalReview,
+                disabled: disabled || !enabled,
+                onClick: onToggleFinalReview,
+              }, h('span', { className: 'ca-knob' })))),
 
           // 4. 生效范围 + 指定主模型多选
           h('div', { className: 'ca-section' },
@@ -1298,13 +1521,15 @@ window.__ModuleLoader__.load({
       }
     }
 
-    // ---- client-src/model-menu.js ----
-    // consult-advisor 输入框模型菜单「顾问」入口与子面板（由 scripts/build-client.mjs 拼入 client.js）。
+    // ---- client-src/composer-capsule.js ----
+    // consult-advisor 输入框工具栏胶囊与悬浮控制面板（由 scripts/build-client.mjs 拼入 client.js）。
 
-    function createAdvisorMenuRow(deps) {
+    function createAdvisorCapsule(deps) {
       var h = deps.h
       var useState = deps.useState
       var useEffect = deps.useEffect
+      var useLayoutEffect = deps.useLayoutEffect
+      var useRef = deps.useRef
       var useLang = deps.useLang
       var useForm = deps.useForm
       var useRemoteReady = deps.useRemoteReady
@@ -1313,33 +1538,75 @@ window.__ModuleLoader__.load({
       var valueOf = deps.valueOf
       var mutateOps = deps.mutateOps
       var write = deps.write
+      var createPortal = deps.createPortal
       var renderCatalogBrowser = deps.renderCatalogBrowser
       var renderEffortStrip = deps.renderEffortStrip
 
-      return function AdvisorMenuRow(props) {
+      function renderBotIcon() {
+        return h('svg', {
+          viewBox: '0 0 16 16',
+          width: 13,
+          height: 13,
+          fill: 'none',
+          'aria-hidden': 'true',
+        },
+        h('rect', { x: 2.5, y: 4.5, width: 11, height: 8.5, rx: 2.5, stroke: 'currentColor', strokeWidth: 1.5 }),
+        h('path', { d: 'M8 2v2.5M6 8.5h.01M10 8.5h.01M6.2 10.7h3.6', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }))
+      }
+
+      function renderCaretIcon() {
+        return h('svg', {
+          viewBox: '0 0 16 16',
+          width: 10,
+          height: 10,
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 2,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': 'true',
+        },
+        h('path', { d: 'M4 10l4-4 4 4' }))
+      }
+
+      return function AdvisorCapsule(props) {
         var isSubagent = false
+        var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
         if (props !== undefined && props !== null && typeof props.useSession === 'function') {
           try {
-            isSubagent = props.useSession(function (s) { return s !== null && s !== undefined && s.subagent !== null && s.subagent !== undefined }) === true
+            isSubagent = props.useSession(function (s) {
+              return s !== null && s !== undefined && s.subagent !== null && s.subagent !== undefined
+            }) === true
           } catch (_error) {}
         }
+
         var t = useLang()
         var snapshot = useForm()
         var remoteReady = useRemoteReady()
         var value = valueOf(snapshot)
         var form = getForm()
+        var writable = snapshot === undefined || snapshot === null || snapshot.writable !== false
+        var unavailable = snapshot !== undefined && snapshot !== null && snapshot.status === 'unavailable'
+        var locked = (props !== undefined && props !== null && props.locked === true) || !writable || unavailable
+
         var enabled = value.enabled === true
-        var provider = typeof value.provider === 'string' ? value.provider : ''
-        var model = typeof value.model === 'string' ? value.model : ''
+        var resolvedRoute = resolveAdvisorRoute(value)
+        var provider = resolvedRoute.provider
+        var model = resolvedRoute.model
         var effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort : ''
         var strategy = value.strategy === 'breakthrough' || value.strategy === 'proactive' ? value.strategy : 'minimax'
         var reviewEverySteps = typeof value.reviewEverySteps === 'number' && Number.isFinite(value.reviewEverySteps) && value.reviewEverySteps >= 1
           ? Math.min(100, Math.round(value.reviewEverySteps))
           : 10
+        var scopeMode = value.scope === 'selected' ? 'selected' : 'all'
+        var mainModels = normalizeStringList(value.mainModels)
 
         var openState = useState(false)
         var open = openState[0]
         var setOpen = openState[1]
+        var paneState = useState('home')
+        var pane = paneState[0]
+        var setPane = paneState[1]
         var queryState = useState('')
         var query = queryState[0]
         var setQuery = queryState[1]
@@ -1349,15 +1616,27 @@ window.__ModuleLoader__.load({
         var catalogState = useState({ status: 'idle', groups: [], error: undefined })
         var catalog = catalogState[0]
         var setCatalog = catalogState[1]
-        var locked = props !== undefined && props !== null && props.locked === true
-        var dismiss = props !== undefined && props !== null && typeof props.dismiss === 'function' ? props.dismiss : function () {}
-        var reportFailure = props !== undefined && props !== null && typeof props.reportFailure === 'function'
-          ? props.reportFailure
-          : function () {}
+        var probeState = useState({ status: 'idle', message: '', code: '' })
+        var probe = probeState[0]
+        var setProbe = probeState[1]
+        var statsStateHook = useState({ status: 'idle', data: null })
+        var statsState = statsStateHook[0]
+        var setStatsState = statsStateHook[1]
+        var failState = useState(false)
+        var failed = failState[0]
+        var setFailed = failState[1]
+        var posState = useState(null)
+        var popPos = posState[0]
+        var setPopPos = posState[1]
+
+        var wrapRef = useRef(null)
+        var triggerRef = useRef(null)
+        var popRef = useRef(null)
 
         useEffect(function () {
-          if (!open || !remoteReady) return
+          if (!remoteReady) return
           if (catalog.status === 'ready' && catalog.groups.length > 0) return
+          if (!open && catalog.status === 'error') return
           var live = true
           setCatalog(function (prev) {
             return { status: 'loading', groups: prev.groups, error: undefined }
@@ -1371,163 +1650,319 @@ window.__ModuleLoader__.load({
             })
           })
           return function () { live = false }
-        }, [open, remoteReady])
+        }, [remoteReady, open])
 
-        var models = flattenCatalog(catalog.groups)
-        var displayName = findModelLabel(models, provider, model).name
-        var effortChoices = effortsFor(models, provider, model, effort, t.effortDefault)
-        var effortLabel = ''
-        if (effort !== '') {
-          effortLabel = effort
-          for (var e = 0; e < effortChoices.length; e += 1) {
-            if (effortChoices[e].id === effort) {
-              effortLabel = effortChoices[e].name
-              break
+        useEffect(function () {
+          if (!open) return
+          var live = true
+          fetchStats(sessionId).then(function (result) {
+            if (!live) return
+            if (result && result.ok === true) {
+              var target = (result.session && typeof result.session === 'object') ? result.session : result.global
+              if (target && typeof target === 'object') {
+                setStatsState({ status: 'ready', data: target })
+                return
+              }
+            }
+            setStatsState({ status: 'unavailable', data: null })
+          })
+          return function () { live = false }
+        }, [open, sessionId])
+
+        useEffect(function () {
+          if (!open || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return
+          var onMouseDown = function (event) {
+            var target = event.target
+            if (wrapRef.current && typeof wrapRef.current.contains === 'function' && wrapRef.current.contains(target)) return
+            if (popRef.current && typeof popRef.current.contains === 'function' && popRef.current.contains(target)) return
+            setOpen(false)
+            setPane('home')
+            setQuery('')
+          }
+          var onKeyDown = function (event) {
+            if (event.key !== 'Escape') return
+            if (pane !== 'home') {
+              if (query !== '') setQuery('')
+              else {
+                setPane('home')
+                setSelectedTab(null)
+              }
+              return
+            }
+            setOpen(false)
+            if (triggerRef.current && typeof triggerRef.current.focus === 'function') {
+              triggerRef.current.focus()
             }
           }
-        }
+          document.addEventListener('mousedown', onMouseDown, true)
+          document.addEventListener('keydown', onKeyDown, true)
+          return function () {
+            document.removeEventListener('mousedown', onMouseDown, true)
+            document.removeEventListener('keydown', onKeyDown, true)
+          }
+        }, [open, pane, query])
 
-        var strategyTag = strategy === 'proactive'
-          ? (' · ' + t.strategyProactiveShort + '/' + reviewEverySteps + t.stepsUnit)
-          : (strategy === 'breakthrough' ? (' · ' + t.strategyBreakthroughShort) : '')
-        var caption = !enabled
-          ? t.menuOff
-          : (model === '' ? t.menuNone : (effortLabel !== '' ? displayName + ' · ' + effortLabel : displayName) + strategyTag)
+        useLayoutEffect(function () {
+          if (!open) {
+            setPopPos(null)
+            return
+          }
+          if (typeof window === 'undefined' || !triggerRef.current || typeof triggerRef.current.getBoundingClientRect !== 'function') return
+          var place = function () {
+            if (!triggerRef.current || typeof triggerRef.current.getBoundingClientRect !== 'function') return
+            var rect = triggerRef.current.getBoundingClientRect()
+            var margin = 12
+            var pw = popRef.current && typeof popRef.current.offsetWidth === 'number' && popRef.current.offsetWidth > 0
+              ? popRef.current.offsetWidth
+              : 320
+            var ph = popRef.current && typeof popRef.current.offsetHeight === 'number' && popRef.current.offsetHeight > 0
+              ? popRef.current.offsetHeight
+              : 300
+            var x = rect.left
+            var y = rect.top - 6 - ph
+            if (y < margin && rect.bottom + 6 + ph <= window.innerHeight - margin) {
+              y = rect.bottom + 6
+            }
+            x = Math.min(Math.max(x, margin), Math.max(margin, window.innerWidth - pw - margin))
+            y = Math.min(Math.max(y, margin), Math.max(margin, window.innerHeight - ph - margin))
+            setPopPos({ left: Math.round(x), top: Math.round(y) })
+          }
+          var onScroll = function (event) {
+            var target = event && event.target
+            if (popRef.current && typeof popRef.current.contains === 'function' && target && popRef.current.contains(target)) return
+            if (triggerRef.current && typeof triggerRef.current.getBoundingClientRect === 'function') {
+              var rect = triggerRef.current.getBoundingClientRect()
+              if (rect.bottom < 0 || rect.top > window.innerHeight) {
+                setOpen(false)
+                return
+              }
+            }
+            place()
+          }
+          place()
+          if (typeof window.addEventListener === 'function') {
+            window.addEventListener('scroll', onScroll, true)
+            window.addEventListener('resize', place)
+          }
+          var ro = typeof ResizeObserver === 'function' && popRef.current ? new ResizeObserver(place) : null
+          if (ro && popRef.current) ro.observe(popRef.current)
+          return function () {
+            if (ro) ro.disconnect()
+            if (typeof window.removeEventListener === 'function') {
+              window.removeEventListener('scroll', onScroll, true)
+              window.removeEventListener('resize', place)
+            }
+          }
+        }, [open, pane, catalog.status, strategy, probe.status, scopeMode, provider, model])
+
+        if (isSubagent) return null
+
+        var models = flattenCatalog(catalog.groups)
+        var hasModel = provider !== '' && model !== ''
+        var labelInfo = hasModel ? findModelLabel(models, provider, model) : { providerName: '', name: '' }
+        var displayName = labelInfo.name
+        var effortChoices = effortsFor(models, provider, model, effort, t.effortDefault)
+
+        var capsuleState = !enabled ? 'off' : (hasModel ? 'on' : 'warn')
+        var strategyLabel = strategy === 'proactive'
+          ? t.strategyProactive
+          : (strategy === 'breakthrough' ? t.strategyBreakthrough : t.strategyMinimax)
+
+        var capsuleAria = !enabled
+          ? t.capsuleAriaOff
+          : (hasModel ? t.capsuleAriaOn : t.capsuleAriaNoModel)
+        var capsuleTitle = !enabled
+          ? (hasModel ? t.nav + ': ' + t.menuOff + ' (' + displayName + ')' : t.nav + ': ' + t.menuOff)
+          : (hasModel ? t.nav + ': ' + labelInfo.providerName + ' · ' + displayName + ' · ' + strategyLabel : t.nav + ': ' + t.menuNone)
+
+        var runMutate = function (ops) {
+          setFailed(false)
+          return mutateOps(form, ops).then(function (ok) {
+            if (!ok) setFailed(true)
+            return ok
+          })
+        }
 
         var toggle = function () {
           if (locked) return
-          if (!enabled && (provider === '' || model === '')) {
-            setOpen(true)
+          if (!enabled && !hasModel) {
+            setPane('model')
+            setQuery('')
+            setSelectedTab(null)
             return
           }
-          var run = write(form, 'enabled', !enabled)
-          run.then(function (ok) { if (!ok) reportFailure(t.failed) })
+          runMutate([{ op: 'set', path: ['enabled'], value: !enabled }])
         }
 
-        var choose = function (item) {
+        var chooseAdvisorModel = function (entry) {
           if (locked) return
           var ops = [
-            { op: 'set', path: ['provider'], value: item.provider },
-            { op: 'set', path: ['model'], value: item.id },
+            { op: 'set', path: ['provider'], value: entry.provider },
+            { op: 'set', path: ['model'], value: entry.id },
+            { op: 'set', path: ['route'], value: entry.provider + '/' + entry.id },
             { op: 'set', path: ['enabled'], value: true },
           ]
-          if (effort !== '' && item.reasoning !== null && typeof item.reasoning === 'object' && Array.isArray(item.reasoning.efforts)) {
-            var supported = item.reasoning.efforts.some(function (lvl) { return lvl && lvl.id === effort })
+          if (effort !== '' && entry.reasoning !== null && typeof entry.reasoning === 'object' && Array.isArray(entry.reasoning.efforts)) {
+            var supported = entry.reasoning.efforts.some(function (lvl) { return lvl && lvl.id === effort })
             if (!supported) ops.push({ op: 'set', path: ['reasoningEffort'], value: '' })
           }
-          mutateOps(form, ops).then(function (ok) { if (!ok) reportFailure(t.failed) })
-          setOpen(false)
-          dismiss()
+          setProbe({ status: 'idle', message: '', code: '' })
+          setQuery('')
+          setSelectedTab(null)
+          setPane('home')
+          runMutate(ops)
         }
 
         var chooseEffort = function (nextEffort) {
           if (locked) return
           var ops = [{ op: 'set', path: ['reasoningEffort'], value: nextEffort }]
-          if (!enabled && provider !== '' && model !== '') ops.push({ op: 'set', path: ['enabled'], value: true })
-          mutateOps(form, ops).then(function (ok) { if (!ok) reportFailure(t.failed) })
+          if (!enabled && hasModel) ops.push({ op: 'set', path: ['enabled'], value: true })
+          setProbe({ status: 'idle', message: '', code: '' })
+          runMutate(ops)
         }
 
         var chooseStrategy = function (nextStrategy) {
           if (locked || nextStrategy === strategy) return
-          write(form, 'strategy', nextStrategy).then(function (ok) { if (!ok) reportFailure(t.failed) })
+          runMutate([{ op: 'set', path: ['strategy'], value: nextStrategy }])
         }
 
-        var panel = null
-        if (open) {
-          var extraSticky = []
-          // 策略快捷切换行
-          extraSticky.push(h('div', { key: '__strategy_wrap__', className: 'ca-hStrip' },
-            h('span', { key: '__st_label__', className: 'ca-menuEffortLabel' }, t.strategy + ':'),
-            h('div', { key: '__st_pills__', className: 'ca-menuEffortBar', role: 'group', 'aria-label': t.strategy },
-              h('button', {
-                key: 'minimax',
-                type: 'button',
-                className: 'ca-menuEffortPill',
-                'data-menu-strategy': 'minimax',
-                'data-selected': strategy === 'minimax' ? 'true' : 'false',
-                disabled: locked,
-                onClick: function () { chooseStrategy('minimax') },
-              }, t.strategyMinimaxShort),
-              h('button', {
-                key: 'breakthrough',
-                type: 'button',
-                className: 'ca-menuEffortPill',
-                'data-menu-strategy': 'breakthrough',
-                'data-selected': strategy === 'breakthrough' ? 'true' : 'false',
-                disabled: locked,
-                onClick: function () { chooseStrategy('breakthrough') },
-              }, t.strategyBreakthroughShort),
-              h('button', {
-                key: 'proactive',
-                type: 'button',
-                className: 'ca-menuEffortPill',
-                'data-menu-strategy': 'proactive',
-                'data-selected': strategy === 'proactive' ? 'true' : 'false',
-                disabled: locked,
-                onClick: function () { chooseStrategy('proactive') },
-              }, t.strategyProactiveShort))))
+        var chooseSteps = function (preset) {
+          if (locked || preset === reviewEverySteps) return
+          runMutate([{ op: 'set', path: ['reviewEverySteps'], value: preset }])
+        }
 
-          if (provider !== '' && model !== '' && effortChoices.length > 1) {
-            extraSticky.push(renderEffortStrip(t, effortChoices, effort, locked, chooseEffort))
+        var chooseScope = function (nextScope) {
+          if (locked) return
+          if (nextScope === 'selected' && mainModels.length === 0) {
+            setQuery('')
+            setSelectedTab(null)
+            setPane('main-models')
           }
-
-          var built = renderCatalogBrowser({
-            t: t,
-            models: models,
-            catalog: catalog,
-            remoteReady: remoteReady,
-            query: query,
-            setQuery: setQuery,
-            selectedTab: selectedTab,
-            setSelectedTab: setSelectedTab,
-            defaultProvider: provider,
-            searchPlaceholder: t.searchPlaceholder,
-            extraSticky: extraSticky,
-            isSelected: function (entry) { return enabled && entry.provider === provider && entry.id === model },
-            onSelect: choose,
-            onEscapeClose: function () {
-              setSelectedTab(null)
-              setOpen(false)
-            },
-          })
-
-          panel = h('div', { className: 'ca-menuPanel', role: 'group', 'aria-label': t.menuPick },
-            built.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, built.sticky) : null,
-            h('div', { className: 'ca-menuList' }, built.listItems),
-            !enabled ? h('div', { key: '__notice__', className: 'ca-menuNotice' }, t.menuNotice) : null)
+          if (nextScope !== scopeMode) {
+            runMutate([{ op: 'set', path: ['scope'], value: nextScope }])
+          }
         }
 
-        if (isSubagent) return null
+        var toggleMainModel = function (entry) {
+          if (locked) return
+          var key = normalizeKey(entry.provider, entry.id)
+          if (key === '') return
+          var exists = mainModels.indexOf(key) !== -1
+          var nextList = exists
+            ? mainModels.filter(function (item) { return item !== key })
+            : mainModels.concat([key])
+          runMutate([{ op: 'set', path: ['mainModels'], value: nextList }])
+        }
 
-        return h('div', { className: 'ca-menuWrap', 'data-advisor-open': open ? 'true' : 'false' },
-          h('div', { className: 'ca-menuTopBar' },
-            h('button', {
+        var runProbe = function () {
+          if (!hasModel || probe.status === 'pending') return
+          setProbe({ status: 'pending', message: t.capsuleTestingShort, code: '' })
+          postProbe({
+            provider: provider,
+            model: model,
+            reasoningEffort: effort,
+          }).then(function (result) {
+            if (result && result.ok === true) {
+              var dur = typeof result.durationMs === 'number' ? formatDurationMs(result.durationMs) : ''
+              var parts = [t.testOk]
+              if (dur !== '') parts.push(dur)
+              if (result.replyPreview) parts.push('"' + result.replyPreview + '"')
+              setProbe({ status: 'ok', message: parts.join(' · '), code: '' })
+              return
+            }
+            if (result && result.status === 'no_endpoint') {
+              setProbe({ status: 'fail', message: t.testNoEndpoint, code: 'no_endpoint' })
+              return
+            }
+            var errCode = result && typeof result.code === 'string' ? result.code : ''
+            var detail = [result && result.reason, errCode, result && result.httpStatus].filter(Boolean).join(' / ')
+            var errDur = result && typeof result.durationMs === 'number' && result.durationMs > 0
+              ? ' · ' + formatDurationMs(result.durationMs)
+              : ''
+            setProbe({ status: 'fail', message: t.testFail + errDur + (detail ? ' · ' + detail : ''), code: errCode })
+          })
+        }
+
+        var toggleOpen = function () {
+          if (props && props.locked === true) return
+          var next = !open
+          setOpen(next)
+          if (next) {
+            setPane(!hasModel && !enabled ? 'home' : 'home')
+            setQuery('')
+            setSelectedTab(null)
+          }
+        }
+
+        var popoverNode = null
+        if (open) {
+          var headerLeft
+          var headerRight
+          var bodyNode
+
+          if (pane === 'model' || pane === 'main-models') {
+            var subTitle = pane === 'model' ? t.menuPick : t.capsuleMainModelsTitle
+            headerLeft = h('button', {
               type: 'button',
-              className: 'ca-menuRow',
-              role: 'menuitem',
-              'aria-haspopup': 'menu',
-              'aria-expanded': open,
-              disabled: locked,
+              className: 'ca-popBackBtn',
+              'data-action': 'capsule-back',
               onClick: function () {
-                if (open) {
-                  setQuery('')
-                  setSelectedTab(null)
-                }
-                setOpen(!open)
+                setQuery('')
+                setSelectedTab(null)
+                setPane('home')
               },
             },
-            open
-              ? [
-                h('span', { key: '__back__', className: 'ca-menuChevron', 'aria-hidden': 'true' }, '‹'),
-                h('span', { key: '__title__', className: 'ca-menuRowLabel' }, t.menuPanelTitle),
-              ]
-              : [
-                h('span', { key: '__label__', className: 'ca-menuRowLabel' }, t.menuLabel),
-                h('span', { key: '__val__', className: 'ca-menuRowValue' }, caption),
-                h('span', { key: '__chev__', className: 'ca-menuChevron', 'aria-hidden': 'true' }, '›'),
-              ]),
-            h('div', { className: 'ca-menuTopToggle' },
-              open ? h('span', { className: 'ca-menuTopStatus' }, enabled ? t.menuOn : t.menuOff) : null,
+            h('span', { 'aria-hidden': 'true' }, '‹'),
+            h('span', null, subTitle))
+
+            headerRight = pane === 'model'
+              ? h('button', {
+                type: 'button',
+                className: 'ca-switch',
+                role: 'switch',
+                'aria-checked': enabled,
+                'aria-label': enabled ? t.menuOffItem : t.menuOnItem,
+                'data-on': enabled ? 'true' : 'false',
+                disabled: locked,
+                onClick: toggle,
+              }, h('span', { className: 'ca-knob' }))
+              : h('span', { className: 'ca-popBadge', 'data-state': mainModels.length > 0 ? 'on' : 'off' },
+                t.capsuleSelectedPrefix + mainModels.length + t.capsuleSelectedSuffix)
+
+            var built = renderCatalogBrowser({
+              t: t,
+              models: models,
+              catalog: catalog,
+              remoteReady: remoteReady,
+              query: query,
+              setQuery: setQuery,
+              selectedTab: selectedTab,
+              setSelectedTab: setSelectedTab,
+              defaultProvider: pane === 'model' ? provider : '',
+              searchPlaceholder: pane === 'model' ? t.searchPlaceholder : t.mainModelsSearch,
+              alwaysShowSearch: true,
+              isSelected: pane === 'model'
+                ? function (entry) { return entry.provider === provider && entry.id === model }
+                : function (entry) { return mainModels.indexOf(normalizeKey(entry.provider, entry.id)) !== -1 },
+              onSelect: pane === 'model' ? chooseAdvisorModel : toggleMainModel,
+              onEscapeClose: function () {
+                setQuery('')
+                setSelectedTab(null)
+                setPane('home')
+              },
+            })
+
+            bodyNode = h('div', { className: 'ca-popPickerWrap', 'data-pane': pane },
+              built.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, built.sticky) : null,
+              h('div', { className: 'ca-menuList' }, built.listItems))
+          } else {
+            var statusText = !enabled ? t.menuOff : (hasModel ? t.menuOn : t.menuNone)
+            headerLeft = h('div', { className: 'ca-popHeaderLeft' },
+              h('span', { className: 'ca-capsuleIcon' }, renderBotIcon()),
+              h('span', { className: 'ca-popTitle' }, t.menuPanelTitle),
+              h('span', { className: 'ca-popBadge', 'data-state': capsuleState }, statusText))
+
+            headerRight = h('div', { className: 'ca-popHeaderRight' },
               h('button', {
                 type: 'button',
                 className: 'ca-switch',
@@ -1537,8 +1972,543 @@ window.__ModuleLoader__.load({
                 'data-on': enabled ? 'true' : 'false',
                 disabled: locked,
                 onClick: toggle,
-              }, h('span', { className: 'ca-knob' })))),
-          panel)
+              }, h('span', { className: 'ca-knob' })))
+
+            var modelTitle = hasModel ? (labelInfo.providerName + ' · ' + labelInfo.name) : t.capsuleModelPlaceholder
+            var modelSub = hasModel ? (provider + '/' + model) : t.menuNotice
+
+            var probeNode = null
+            if (probe.status !== 'idle') {
+              var probeCls = probe.status === 'ok'
+                ? 'ca-probeResult ca-probeOk'
+                : (probe.status === 'fail' ? 'ca-probeResult ca-probeFail' : 'ca-probeResult ca-probePending')
+              probeNode = h('div', { className: probeCls, role: 'status', 'data-probe-status': probe.status },
+                probe.message,
+                probe.code === 'AUX_DISABLED'
+                  ? h('div', { style: { marginTop: '3px', opacity: 0.9 } }, t.auxDisabledHint)
+                  : null)
+            }
+
+            var dotCls = capsuleState === 'on'
+              ? 'ca-pillDot ca-pillDotOk'
+              : (capsuleState === 'warn' ? 'ca-pillDot ca-pillDotWarn' : 'ca-pillDot ca-pillDotMissing')
+
+            bodyNode = h('div', { className: 'ca-popBody', 'data-pane': 'home' },
+              // 当前顾问模型行（对齐 dsh-image-gen .dsh-ig-pill-option-row）+ 一键测活 + 更换
+              h('div', { className: 'ca-pillOptionRow' },
+                h('button', {
+                  type: 'button',
+                  className: 'ca-pillOption' + (capsuleState === 'on' ? ' ca-pillOptionActive' : ''),
+                  'data-action': 'capsule-pick-model',
+                  disabled: locked,
+                  onClick: function () {
+                    setQuery('')
+                    setSelectedTab(null)
+                    setPane('model')
+                  },
+                },
+                h('span', { className: dotCls, 'aria-hidden': 'true' }),
+                h('span', { className: 'ca-pillOptionText' },
+                  h('span', { className: 'ca-pillOptionName' }, modelTitle),
+                  h('span', { className: 'ca-pillOptionSub' }, modelSub))),
+                h('div', { className: 'ca-popModelActions' },
+                  hasModel
+                    ? h('button', {
+                      type: 'button',
+                      className: 'ca-popMiniBtn',
+                      'data-action': 'capsule-test',
+                      disabled: probe.status === 'pending',
+                      onClick: runProbe,
+                    }, probe.status === 'pending' ? t.capsuleTestingShort : t.capsuleTestShort)
+                    : null,
+                  h('button', {
+                    type: 'button',
+                    className: hasModel ? 'ca-popMiniBtn' : 'ca-popMiniBtn ca-popMiniBtnPrimary',
+                    'data-action': 'capsule-pick-model-btn',
+                    disabled: locked,
+                    onClick: function () {
+                      setQuery('')
+                      setSelectedTab(null)
+                      setPane('model')
+                    },
+                  }, hasModel ? t.capsuleChange : t.capsulePick))),
+
+              probeNode,
+
+              // 协作模式三档切换
+              h('div', { className: 'ca-popSection' },
+                h('div', { className: 'ca-popSectionHead' },
+                  h('span', null, t.strategy),
+                  strategy === 'proactive' ? h('span', null, reviewEverySteps + ' ' + t.stepsUnit) : null),
+                h('div', { className: 'ca-popSeg', role: 'group', 'aria-label': t.strategy },
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-popSegBtn',
+                    'data-menu-strategy': 'minimax',
+                    'data-active': strategy === 'minimax' ? 'true' : 'false',
+                    disabled: locked,
+                    onClick: function () { chooseStrategy('minimax') },
+                  }, t.strategyMinimax),
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-popSegBtn',
+                    'data-menu-strategy': 'breakthrough',
+                    'data-active': strategy === 'breakthrough' ? 'true' : 'false',
+                    disabled: locked,
+                    onClick: function () { chooseStrategy('breakthrough') },
+                  }, t.strategyBreakthrough),
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-popSegBtn',
+                    'data-menu-strategy': 'proactive',
+                    'data-active': strategy === 'proactive' ? 'true' : 'false',
+                    disabled: locked,
+                    onClick: function () { chooseStrategy('proactive') },
+                  }, t.strategyProactive)),
+                strategy === 'proactive'
+                  ? h('div', { className: 'ca-hStrip', 'data-capsule-steps': 'true' },
+                    [5, 10, 15, 20].map(function (preset) {
+                      return h('button', {
+                        key: String(preset),
+                        type: 'button',
+                        className: 'ca-menuEffortPill',
+                        'data-step-preset': String(preset),
+                        'data-selected': reviewEverySteps === preset ? 'true' : 'false',
+                        disabled: locked,
+                        onClick: function () { chooseSteps(preset) },
+                      }, preset + ' ' + t.stepsUnit)
+                    }))
+                  : null),
+
+              // 推理强度（所选模型支持多档时显示）
+              hasModel && effortChoices.length > 1
+                ? renderEffortStrip(t, effortChoices, effort, locked, chooseEffort)
+                : null,
+
+              // 生效范围 + 一键管理主模型
+              h('div', { className: 'ca-popSection' },
+                h('div', { className: 'ca-popSectionHead' },
+                  h('span', null, t.scope),
+                  scopeMode === 'selected'
+                    ? h('button', {
+                      type: 'button',
+                      className: 'ca-popMiniBtn',
+                      'data-action': 'capsule-manage-main',
+                      disabled: locked,
+                      onClick: function () {
+                        setQuery('')
+                        setSelectedTab(null)
+                        setPane('main-models')
+                      },
+                    }, t.capsuleManageMain + ' ›')
+                    : null),
+                h('div', { className: 'ca-popSegTwo', role: 'group', 'aria-label': t.scope },
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-popSegBtn',
+                    'data-capsule-scope': 'all',
+                    'data-active': scopeMode === 'all' ? 'true' : 'false',
+                    disabled: locked,
+                    onClick: function () { chooseScope('all') },
+                  }, t.capsuleAllModels),
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-popSegBtn',
+                    'data-capsule-scope': 'selected',
+                    'data-active': scopeMode === 'selected' ? 'true' : 'false',
+                    disabled: locked,
+                    onClick: function () { chooseScope('selected') },
+                  }, t.capsuleSelectedPrefix + mainModels.length + t.capsuleSelectedSuffix))),
+
+              unavailable ? h('div', { className: 'ca-menuNotice' }, t.unavailable) : null,
+              failed ? h('div', { className: 'ca-error' }, t.failed) : null)
+          }
+
+          var footerText = ''
+          if (statsState.status === 'ready' && statsState.data) {
+            var calls = typeof statsState.data.totalCalls === 'number' ? statsState.data.totalCalls : 0
+            if (calls > 0) {
+              var parts = [t.capsuleStatsPrefix + calls + t.capsuleStatsCalls]
+              if (typeof statsState.data.totalDurationMs === 'number' && statsState.data.totalDurationMs > 0) {
+                parts.push(formatDurationMs(statsState.data.totalDurationMs / calls))
+              }
+              if (typeof statsState.data.totalTokens === 'number' && statsState.data.totalTokens > 0) {
+                parts.push(statsState.data.totalTokens + ' tok')
+              }
+              footerText = parts.join(' · ')
+            } else {
+              footerText = t.capsuleStatsEmpty
+            }
+          }
+
+          var popDialog = h('div', {
+            ref: popRef,
+            className: 'ca-popover',
+            role: 'dialog',
+            'aria-label': t.menuPanelTitle,
+            'data-advisor-popover': 'true',
+            style: popPos !== null ? { left: popPos.left + 'px', top: popPos.top + 'px' } : undefined,
+            onKeyDown: function (event) {
+              if (event.key === 'Escape' || event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Tab') {
+                event.stopPropagation()
+              }
+            },
+          },
+          h('div', { className: 'ca-popHeader' }, headerLeft, headerRight),
+          bodyNode,
+          footerText !== '' && pane === 'home'
+            ? h('div', { className: 'ca-popFooter', 'data-capsule-stats': 'true' },
+              h('span', null, footerText))
+            : null)
+
+          popoverNode = typeof createPortal === 'function' && typeof document !== 'undefined' && document.body
+            ? createPortal(popDialog, document.body)
+            : popDialog
+        }
+
+        return h('div', {
+          ref: wrapRef,
+          className: 'ca-capsuleWrap',
+          'data-advisor-capsule': 'true',
+          'data-advisor-open': open ? 'true' : 'false',
+        },
+        h('button', {
+          ref: triggerRef,
+          type: 'button',
+          className: 'ca-capsule',
+          'data-state': capsuleState,
+          'aria-haspopup': 'dialog',
+          'aria-expanded': open,
+          'aria-label': capsuleAria,
+          title: capsuleTitle,
+          disabled: props !== undefined && props !== null && props.locked === true,
+          onMouseDown: function (event) { event.preventDefault() },
+          onClick: toggleOpen,
+        },
+        h('span', { className: 'ca-capsuleIcon' }, renderBotIcon()),
+        h('span', { className: 'ca-capsuleProvider' },
+          h('span', { className: 'ca-capsuleLabel' }, t.capsuleLabel),
+          enabled
+            ? h('span', { className: 'ca-capsuleModel' }, '· ' + (hasModel ? displayName : t.menuNone))
+            : null),
+        h('span', { className: 'ca-capsuleCaret' + (open ? ' ca-capsuleCaretOpen' : ''), 'aria-hidden': 'true' }, renderCaretIcon())),
+        popoverNode)
+      }
+    }
+
+    // ---- client-src/review-row.js ----
+    // consult-advisor 交付前审阅消息折叠行与回合修订尾注（由 scripts/build-client.mjs 拼入 client.js）。
+
+    var ADVISOR_REVIEW_SOURCE_KIND = 'plugin:consult-advisor'
+    var ADVISOR_REVIEW_OPENING_TAG = '<advisor-review>'
+    var ADVISOR_REVIEW_CLOSING_TAG = '</advisor-review>'
+    var ADVISOR_REVIEW_DEF_KIND = 'advisor-review'
+    var ADVISOR_REVIEW_NODE_KIND = 'advisor-review'
+    var ADVISOR_REVIEW_TAIL_ID = 'consult-advisor'
+
+    function extractMessageText(content) {
+      if (!Array.isArray(content)) return ''
+      var out = ''
+      for (var i = 0; i < content.length; i++) {
+        var block = content[i]
+        if (block && block.type === 'text' && typeof block.text === 'string') {
+          out += block.text
+        }
+      }
+      return out
+    }
+
+    function isAdvisorReviewMessageEvent(event) {
+      if (!event || typeof event !== 'object') return false
+      if (event.type !== 'user/message') return false
+      if (event.surfaceOp !== 'append') return false
+      var data = event.data
+      if (!data || typeof data !== 'object') return false
+      var source = data.source
+      if (!source || typeof source !== 'object' || source.kind !== ADVISOR_REVIEW_SOURCE_KIND) return false
+      var text = extractMessageText(data.content)
+      return text.trimStart().indexOf(ADVISOR_REVIEW_OPENING_TAG) === 0
+    }
+
+    function extractAdviceBody(text) {
+      if (typeof text !== 'string') return ''
+      var openAdvice = text.indexOf('<advice>')
+      var closeAdvice = text.lastIndexOf('</advice>')
+      if (openAdvice !== -1 && closeAdvice > openAdvice) {
+        return text.slice(openAdvice + 8, closeAdvice).trim()
+      }
+      var trimmed = text.trim()
+      if (trimmed.indexOf(ADVISOR_REVIEW_OPENING_TAG) === 0) {
+        trimmed = trimmed.slice(ADVISOR_REVIEW_OPENING_TAG.length)
+      }
+      var closeReview = trimmed.lastIndexOf(ADVISOR_REVIEW_CLOSING_TAG)
+      if (closeReview !== -1) {
+        trimmed = trimmed.slice(0, closeReview)
+      }
+      return trimmed.trim()
+    }
+
+    function parseReviewSummaryMeta(summary) {
+      if (typeof summary !== 'string') return { route: '', outcome: 'advice' }
+      var routeMatch = summary.match(/route=([^,)\s]+)/)
+      var outcomeMatch = summary.match(/outcome=([^,)\s]+)/)
+      return {
+        route: routeMatch ? routeMatch[1] : '',
+        outcome: outcomeMatch ? outcomeMatch[1] : 'advice',
+      }
+    }
+
+    function firstLinePreview(text, maxChars) {
+      var limit = typeof maxChars === 'number' && maxChars > 0 ? maxChars : 88
+      if (typeof text !== 'string') return ''
+      var lines = text.split(/\r?\n/)
+      var picked = ''
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].trim()
+        if (line.length > 0) {
+          picked = line
+          break
+        }
+      }
+      if (!picked) return ''
+      return picked.length <= limit ? picked : picked.slice(0, limit - 1) + '…'
+    }
+
+    function createAdvisorReviewDefinition() {
+      return {
+        kind: ADVISOR_REVIEW_DEF_KIND,
+        target: 'chat',
+        match: function (event) {
+          if (!isAdvisorReviewMessageEvent(event)) return null
+          var id = event.data && event.data.id !== undefined && event.data.id !== null
+            ? String(event.data.id)
+            : ''
+          if (!id) return null
+          return { id: id, role: 'start', exclusive: true }
+        },
+        start: function (_context, match) {
+          var event = match && match.event
+          if (!event || event.type !== 'user/message') {
+            throw new Error('advisor-review start requires user/message')
+          }
+          var data = event.data
+          var source = data.source || {}
+          var text = extractMessageText(data.content)
+          var meta = parseReviewSummaryMeta(source.summary)
+          return {
+            id: String(data.id),
+            seq: event.seq,
+            time: event.time,
+            route: meta.route,
+            outcome: meta.outcome,
+            summary: typeof source.summary === 'string' ? source.summary : '',
+            advice: extractAdviceBody(text),
+          }
+        },
+        update: function (context) {
+          return context.state
+        },
+        buildViewNode: function (context) {
+          if (!context || !context.state) return null
+          var location = (context.start && context.start.location)
+            || (context.matches && context.matches[0] && context.matches[0].location)
+            || { kind: 'unresolved' }
+          return {
+            key: context.key,
+            id: context.id,
+            kind: ADVISOR_REVIEW_NODE_KIND,
+            target: 'chat',
+            anchorSeq: context.state.seq,
+            location: location,
+            // groupTree 'turn'：这一行留在本回合内、但站在回合过程折叠区之外。
+            // 不给 groupTree 的话，宿主会把它并进「已调用工具」那一组过程折叠里，
+            // 折叠状态下整行看不见（真机验收实测：尾注在、折叠行不在）。
+            groupTree: 'turn',
+            visibility: 'visible',
+            data: context.state,
+          }
+        },
+      }
+    }
+
+    function selectAdvisorReviewKeys(snapshot, turnNumber) {
+      if (!snapshot || !snapshot.locations || typeof snapshot.locations.getTurn !== 'function' || !snapshot.nodes) {
+        return ''
+      }
+      var keys = snapshot.locations.getTurn(turnNumber)
+      if (!keys || typeof keys.length !== 'number') return ''
+      var matched = []
+      for (var i = 0; i < keys.length; i++) {
+        var key = keys[i]
+        var node = snapshot.nodes.get(key)
+        if (node && node.kind === ADVISOR_REVIEW_NODE_KIND && node.data) {
+          matched.push(key)
+        }
+      }
+      return matched.join('\n')
+    }
+
+    function hasAssistantReplyBlocks(blocks) {
+      if (!Array.isArray(blocks)) return false
+      for (var i = 0; i < blocks.length; i++) {
+        var block = blocks[i]
+        if (!block) continue
+        if (block.kind === 'text' && typeof block.text === 'string' && block.text.trim() !== '') return true
+        if (block.kind !== 'text' && block.kind !== 'reasoning') return true
+      }
+      return false
+    }
+
+    function hasPostReviewAssistant(snapshot, turnNumber) {
+      if (!snapshot || !snapshot.locations || typeof snapshot.locations.getTurn !== 'function' || !snapshot.nodes) {
+        return false
+      }
+      var keys = snapshot.locations.getTurn(turnNumber)
+      if (!keys || typeof keys.length !== 'number') return false
+      var lastReviewSeq = -1
+      var nodes = []
+      for (var i = 0; i < keys.length; i++) {
+        var node = snapshot.nodes.get(keys[i])
+        if (!node) continue
+        nodes.push(node)
+        if (node.kind === ADVISOR_REVIEW_NODE_KIND && typeof node.anchorSeq === 'number' && node.anchorSeq > lastReviewSeq) {
+          lastReviewSeq = node.anchorSeq
+        }
+      }
+      if (lastReviewSeq < 0) return false
+      for (var j = 0; j < nodes.length; j++) {
+        var item = nodes[j]
+        if (item.kind === 'assistant-step'
+          && typeof item.anchorSeq === 'number'
+          && item.anchorSeq > lastReviewSeq
+          && item.data
+          && hasAssistantReplyBlocks(item.data.blocks)) {
+          return true
+        }
+      }
+      return false
+    }
+
+    function createAdvisorReviewComponents(deps) {
+      var h = deps.h
+      var useState = deps.useState
+      var useLang = deps.useLang
+
+      function renderReviewIcon(size) {
+        var px = size || 13
+        return h('svg', {
+          viewBox: '0 0 16 16',
+          width: px,
+          height: px,
+          fill: 'none',
+          'aria-hidden': 'true',
+          className: 'ca-reviewIcon',
+        },
+        h('rect', { x: 2.5, y: 4.5, width: 11, height: 8.5, rx: 2.5, stroke: 'currentColor', strokeWidth: 1.5 }),
+        h('path', { d: 'M8 2v2.5M6 8.5h.01M10 8.5h.01M6.2 10.7h3.6', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }))
+      }
+
+      function renderChevron(open) {
+        return h('svg', {
+          viewBox: '0 0 16 16',
+          width: 12,
+          height: 12,
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.75,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': 'true',
+          className: 'ca-reviewChevron',
+          style: { transform: open ? 'rotate(90deg)' : 'rotate(0deg)' },
+        },
+        h('path', { d: 'M6 4l4 4-4 4' }))
+      }
+
+      function AdvisorReviewRow(props) {
+        var state = useState(false)
+        var open = state[0]
+        var setOpen = state[1]
+        var lang = useLang()
+        var data = props && props.node && props.node.data ? props.node.data : null
+        if (!data) return null
+        var bodyText = data.advice || data.summary || ''
+        var preview = firstLinePreview(bodyText, 88)
+        return h('div', {
+          className: 'ca-reviewRow',
+          'data-advisor-review-row': data.id || 'true',
+          'data-open': open ? 'true' : undefined,
+        },
+        h('button', {
+          type: 'button',
+          className: 'ca-reviewRowBtn',
+          'aria-expanded': open,
+          onClick: function () { setOpen(!open) },
+        },
+        renderReviewIcon(14),
+        h('span', { className: 'ca-reviewTitle' }, lang.reviewRowTitle),
+        data.route ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
+        data.route ? h('span', { className: 'ca-reviewRoute', title: data.route }, data.route) : null,
+        !open && preview ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
+        !open && preview ? h('span', { className: 'ca-reviewPreview' }, preview) : null,
+        renderChevron(open)),
+        open ? h('div', {
+          className: 'ca-reviewBody',
+          'data-advisor-review-body': 'true',
+        }, bodyText) : null)
+      }
+
+      function AdvisorRevisionTail(props) {
+        var state = useState(false)
+        var open = state[0]
+        var setOpen = state[1]
+        var lang = useLang()
+        var hasTurn = props && props.turn && typeof props.turn.turn === 'number' && typeof props.useChat === 'function'
+        var turnNumber = hasTurn ? props.turn.turn : -1
+        var keysStr = hasTurn
+          ? props.useChat(function (snapshot) { return selectAdvisorReviewKeys(snapshot, turnNumber) })
+          : ''
+        var revised = hasTurn
+          ? props.useChat(function (snapshot) { return hasPostReviewAssistant(snapshot, turnNumber) })
+          : false
+        var parts = keysStr ? keysStr.split('\n') : []
+        var lastKey = parts.length > 0 ? parts[parts.length - 1] : ''
+        var latestNode = hasTurn
+          ? props.useChat(function (snapshot) {
+            return lastKey && snapshot && snapshot.nodes ? snapshot.nodes.get(lastKey) : undefined
+          })
+          : undefined
+
+        if (!hasTurn || !keysStr || !latestNode || !latestNode.data) return null
+        var data = latestNode.data
+        var adviceText = data.advice || data.summary || ''
+
+        return h('div', {
+          className: 'ca-revisionTail',
+          'data-advisor-revision-tail': 'true',
+          'data-revised': revised ? 'true' : 'false',
+        },
+        h('div', { className: 'ca-revisionHeader' },
+        renderReviewIcon(13),
+        h('span', { className: 'ca-revisionLabel' }, revised ? lang.reviewTailRevised : lang.reviewTailReceived),
+        data.route ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
+        data.route ? h('span', { className: 'ca-revisionRoute', title: data.route }, data.route) : null,
+        parts.length > 1 ? h('span', { className: 'ca-revisionCount' }, '×' + parts.length) : null,
+        adviceText ? h('button', {
+          type: 'button',
+          className: 'ca-revisionToggle',
+          'aria-expanded': open,
+          onClick: function () { setOpen(!open) },
+        }, open ? lang.reviewTailHide : lang.reviewTailShow) : null),
+        open && adviceText ? h('div', {
+          className: 'ca-revisionBody',
+          'data-advisor-revision-body': 'true',
+        }, adviceText) : null)
+      }
+
+      return {
+        AdvisorReviewRow: AdvisorReviewRow,
+        AdvisorRevisionTail: AdvisorRevisionTail,
       }
     }
 
@@ -1619,6 +2589,22 @@ window.__ModuleLoader__.load({
         }, 'consult-advisor: remote handle')
       })
 
+      function readLang() {
+        var locale = handles.locale
+        if (locale === undefined || locale === null) return 'zh'
+        try {
+          return pickLang(locale.getSnapshot().active)
+        } catch (_error) {
+          return 'zh'
+        }
+      }
+
+      function makeUseLang(useSyncExternalStore) {
+        return function useLang() {
+          return TEXT[typeof useSyncExternalStore === 'function' ? useSyncExternalStore(subscribeLocale, readLang) : readLang()]
+        }
+      }
+
       ctx.inject(['slots'], function (scope) {
         var slots = scope.slots
         var react
@@ -1633,24 +2619,23 @@ window.__ModuleLoader__.load({
         var useSyncExternalStore = react.useSyncExternalStore
         var useState = react.useState
         var useEffect = react.useEffect
+        var useLayoutEffect = typeof react.useLayoutEffect === 'function' ? react.useLayoutEffect : useEffect
+        var useRef = typeof react.useRef === 'function'
+          ? react.useRef
+          : function (initial) { return useState({ current: initial })[0] }
+        var createPortal = null
+        try {
+          var reactDom = require('react-dom')
+          if (reactDom && typeof reactDom.createPortal === 'function') {
+            createPortal = reactDom.createPortal
+          }
+        } catch (_error) {}
 
         function loadCatalog() {
           return loadCatalogFromRemote(handles.remote)
         }
 
-        function readLang() {
-          var locale = handles.locale
-          if (locale === undefined || locale === null) return 'zh'
-          try {
-            return pickLang(locale.getSnapshot().active)
-          } catch (_error) {
-            return 'zh'
-          }
-        }
-
-        function useLang() {
-          return TEXT[typeof useSyncExternalStore === 'function' ? useSyncExternalStore(subscribeLocale, readLang) : readLang()]
-        }
+        var useLang = makeUseLang(useSyncExternalStore)
 
         function readForm() {
           var form = handles.form
@@ -1689,6 +2674,8 @@ window.__ModuleLoader__.load({
           h: h,
           useState: useState,
           useEffect: useEffect,
+          useLayoutEffect: useLayoutEffect,
+          useRef: useRef,
           useLang: useLang,
           useForm: useForm,
           useRemoteReady: useRemoteReady,
@@ -1697,12 +2684,13 @@ window.__ModuleLoader__.load({
           valueOf: valueOf,
           mutateOps: mutateOps,
           write: write,
+          createPortal: createPortal,
           renderCatalogBrowser: browserHelpers.renderCatalogBrowser,
           renderEffortStrip: browserHelpers.renderEffortStrip,
         }
 
         var AdvisorSection = createAdvisorSection(sharedDeps)
-        var AdvisorMenuRow = createAdvisorMenuRow(sharedDeps)
+        var AdvisorCapsule = createAdvisorCapsule(sharedDeps)
 
         slots.inject('settings.section', function () {
           return slots.register({
@@ -1715,13 +2703,64 @@ window.__ModuleLoader__.load({
           }, AdvisorSection)
         })
 
-        slots.inject('conversation.input.model.options', function () {
+        slots.inject('conversation.input.right', function () {
           return slots.register({
-            name: 'conversation.input.model.options',
+            name: 'conversation.input.right',
             id: 'consult-advisor',
-            order: 20,
-          }, AdvisorMenuRow)
+            order: 30,
+            label: function () { return TEXT[pickLang((function () {
+              try { return handles.locale.getSnapshot().active } catch (_error) { return 'zh' }
+            })())].capsuleLabel },
+          }, AdvisorCapsule)
         })
+      })
+
+      ctx.inject(['slots', 'uiConversation'], function (scope) {
+        var slots = scope.slots
+        var uiConversation = scope.uiConversation
+        var react
+        try {
+          react = require('react')
+        } catch (_error) {
+          return
+        }
+        if (react === undefined || react === null || typeof react.createElement !== 'function') return
+        var h = react.createElement
+        var useState = react.useState
+        var useLang = makeUseLang(react.useSyncExternalStore)
+
+        try {
+          if (uiConversation && uiConversation.events && typeof uiConversation.events.register === 'function') {
+            var definition = createAdvisorReviewDefinition()
+            var disposeDefinition = uiConversation.events.register(definition)
+            if (typeof disposeDefinition === 'function' && typeof scope.effect === 'function') {
+              scope.effect(function () { return disposeDefinition }, 'consult-advisor: advisor-review definition')
+            }
+          }
+
+          var reviewComponents = createAdvisorReviewComponents({
+            h: h,
+            useState: useState,
+            useLang: useLang,
+          })
+
+          slots.inject('conversation.chat.node', function () {
+            return slots.register({
+              name: 'conversation.chat.node',
+              key: ADVISOR_REVIEW_NODE_KIND,
+            }, reviewComponents.AdvisorReviewRow)
+          })
+
+          slots.inject('conversation.chat.turnTail', function () {
+            return slots.register({
+              name: 'conversation.chat.turnTail',
+              id: ADVISOR_REVIEW_TAIL_ID,
+              order: 20,
+            }, reviewComponents.AdvisorRevisionTail)
+          })
+        } catch (error) {
+          console.error('[consult-advisor] review UI skipped:', error)
+        }
       })
     }
 
@@ -1736,6 +2775,14 @@ window.__ModuleLoader__.load({
     exports.apply = apply
     exports.inject = []
     exports.__text = TEXT
+    exports.__reviewRow = {
+      isAdvisorReviewMessageEvent: isAdvisorReviewMessageEvent,
+      extractAdviceBody: extractAdviceBody,
+      parseReviewSummaryMeta: parseReviewSummaryMeta,
+      createAdvisorReviewDefinition: createAdvisorReviewDefinition,
+      selectAdvisorReviewKeys: selectAdvisorReviewKeys,
+      hasPostReviewAssistant: hasPostReviewAssistant,
+    }
 
     return module.exports
   },

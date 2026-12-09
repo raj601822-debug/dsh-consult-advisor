@@ -10,6 +10,21 @@ function normalizeKey(provider, model) {
   return p !== '' && m !== '' ? p + '/' + m : ''
 }
 
+function resolveAdvisorRoute(value) {
+  var p = value && typeof value.provider === 'string' ? value.provider.trim() : ''
+  var m = value && typeof value.model === 'string' ? value.model.trim() : ''
+  if (p !== '' && m !== '') return { provider: p, model: m }
+  var rawRoute = value && typeof value.route === 'string' ? value.route.trim() : ''
+  var slash = rawRoute.indexOf('/')
+  if (slash > 0 && slash < rawRoute.length - 1) {
+    return {
+      provider: p || rawRoute.slice(0, slash).trim(),
+      model: m || rawRoute.slice(slash + 1).trim(),
+    }
+  }
+  return { provider: p, model: m }
+}
+
 function normalizeStringList(raw) {
   if (!Array.isArray(raw)) return []
   var out = []

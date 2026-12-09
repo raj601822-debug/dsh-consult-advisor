@@ -74,6 +74,22 @@ function register(ctx) {
     }, 'consult-advisor: remote handle')
   })
 
+  function readLang() {
+    var locale = handles.locale
+    if (locale === undefined || locale === null) return 'zh'
+    try {
+      return pickLang(locale.getSnapshot().active)
+    } catch (_error) {
+      return 'zh'
+    }
+  }
+
+  function makeUseLang(useSyncExternalStore) {
+    return function useLang() {
+      return TEXT[typeof useSyncExternalStore === 'function' ? useSyncExternalStore(subscribeLocale, readLang) : readLang()]
+    }
+  }
+
   ctx.inject(['slots'], function (scope) {
     var slots = scope.slots
     var react
@@ -88,24 +104,23 @@ function register(ctx) {
     var useSyncExternalStore = react.useSyncExternalStore
     var useState = react.useState
     var useEffect = react.useEffect
+    var useLayoutEffect = typeof react.useLayoutEffect === 'function' ? react.useLayoutEffect : useEffect
+    var useRef = typeof react.useRef === 'function'
+      ? react.useRef
+      : function (initial) { return useState({ current: initial })[0] }
+    var createPortal = null
+    try {
+      var reactDom = require('react-dom')
+      if (reactDom && typeof reactDom.createPortal === 'function') {
+        createPortal = reactDom.createPortal
+      }
+    } catch (_error) {}
 
     function loadCatalog() {
       return loadCatalogFromRemote(handles.remote)
     }
 
-    function readLang() {
-      var locale = handles.locale
-      if (locale === undefined || locale === null) return 'zh'
-      try {
-        return pickLang(locale.getSnapshot().active)
-      } catch (_error) {
-        return 'zh'
-      }
-    }
-
-    function useLang() {
-      return TEXT[typeof useSyncExternalStore === 'function' ? useSyncExternalStore(subscribeLocale, readLang) : readLang()]
-    }
+    var useLang = makeUseLang(useSyncExternalStore)
 
     function readForm() {
       var form = handles.form
@@ -144,6 +159,8 @@ function register(ctx) {
       h: h,
       useState: useState,
       useEffect: useEffect,
+      useLayoutEffect: useLayoutEffect,
+      useRef: useRef,
       useLang: useLang,
       useForm: useForm,
       useRemoteReady: useRemoteReady,
@@ -152,12 +169,13 @@ function register(ctx) {
       valueOf: valueOf,
       mutateOps: mutateOps,
       write: write,
+      createPortal: createPortal,
       renderCatalogBrowser: browserHelpers.renderCatalogBrowser,
       renderEffortStrip: browserHelpers.renderEffortStrip,
     }
 
     var AdvisorSection = createAdvisorSection(sharedDeps)
-    var AdvisorMenuRow = createAdvisorMenuRow(sharedDeps)
+    var AdvisorCapsule = createAdvisorCapsule(sharedDeps)
 
     slots.inject('settings.section', function () {
       return slots.register({
@@ -170,13 +188,64 @@ function register(ctx) {
       }, AdvisorSection)
     })
 
-    slots.inject('conversation.input.model.options', function () {
+    slots.inject('conversation.input.right', function () {
       return slots.register({
-        name: 'conversation.input.model.options',
+        name: 'conversation.input.right',
         id: 'consult-advisor',
-        order: 20,
-      }, AdvisorMenuRow)
+        order: 30,
+        label: function () { return TEXT[pickLang((function () {
+          try { return handles.locale.getSnapshot().active } catch (_error) { return 'zh' }
+        })())].capsuleLabel },
+      }, AdvisorCapsule)
     })
+  })
+
+  ctx.inject(['slots', 'uiConversation'], function (scope) {
+    var slots = scope.slots
+    var uiConversation = scope.uiConversation
+    var react
+    try {
+      react = require('react')
+    } catch (_error) {
+      return
+    }
+    if (react === undefined || react === null || typeof react.createElement !== 'function') return
+    var h = react.createElement
+    var useState = react.useState
+    var useLang = makeUseLang(react.useSyncExternalStore)
+
+    try {
+      if (uiConversation && uiConversation.events && typeof uiConversation.events.register === 'function') {
+        var definition = createAdvisorReviewDefinition()
+        var disposeDefinition = uiConversation.events.register(definition)
+        if (typeof disposeDefinition === 'function' && typeof scope.effect === 'function') {
+          scope.effect(function () { return disposeDefinition }, 'consult-advisor: advisor-review definition')
+        }
+      }
+
+      var reviewComponents = createAdvisorReviewComponents({
+        h: h,
+        useState: useState,
+        useLang: useLang,
+      })
+
+      slots.inject('conversation.chat.node', function () {
+        return slots.register({
+          name: 'conversation.chat.node',
+          key: ADVISOR_REVIEW_NODE_KIND,
+        }, reviewComponents.AdvisorReviewRow)
+      })
+
+      slots.inject('conversation.chat.turnTail', function () {
+        return slots.register({
+          name: 'conversation.chat.turnTail',
+          id: ADVISOR_REVIEW_TAIL_ID,
+          order: 20,
+        }, reviewComponents.AdvisorRevisionTail)
+      })
+    } catch (error) {
+      console.error('[consult-advisor] review UI skipped:', error)
+    }
   })
 }
 
@@ -191,3 +260,11 @@ function apply(ctx) {
 exports.apply = apply
 exports.inject = []
 exports.__text = TEXT
+exports.__reviewRow = {
+  isAdvisorReviewMessageEvent: isAdvisorReviewMessageEvent,
+  extractAdviceBody: extractAdviceBody,
+  parseReviewSummaryMeta: parseReviewSummaryMeta,
+  createAdvisorReviewDefinition: createAdvisorReviewDefinition,
+  selectAdvisorReviewKeys: selectAdvisorReviewKeys,
+  hasPostReviewAssistant: hasPostReviewAssistant,
+}

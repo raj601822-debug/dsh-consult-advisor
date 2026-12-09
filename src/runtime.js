@@ -80,6 +80,10 @@ export function createRuntime(options = {}) {
     okCalls: 0,
     failedCalls: 0,
     proactiveCalls: 0,
+    // 交付前收尾审阅的三个口径：发起 / 有建议交回 / 顾问静默。
+    finalReviewCalls: 0,
+    finalReviewAdvices: 0,
+    finalReviewNoConcerns: 0,
     totalDurationMs: 0,
     inputTokens: 0,
     outputTokens: 0,
@@ -104,6 +108,11 @@ export function createRuntime(options = {}) {
     if (entry.status === 'ok') stat.okCalls += 1
     else stat.failedCalls += 1
     if (entry.proactive === true) stat.proactiveCalls += 1
+    if (entry.finalReview === true) {
+      stat.finalReviewCalls += 1
+      if (entry.finalOutcome === 'advice') stat.finalReviewAdvices += 1
+      else if (entry.finalOutcome === 'no_concerns') stat.finalReviewNoConcerns += 1
+    }
     if (typeof entry.durationMs === 'number' && Number.isFinite(entry.durationMs) && entry.durationMs >= 0) {
       stat.totalDurationMs += entry.durationMs
       stat.lastDurationMs = entry.durationMs
@@ -158,6 +167,11 @@ export function createRuntime(options = {}) {
           stepsSinceProactive: 0,
           proactiveReviews: 0,
           stuck: createSessionStuckTracker({ now }),
+          // 交付前审阅用的工作计数（见 reviewWorkState）。
+          workTotal: 0,
+          lastUserWork: 0,
+          lastConsultWork: 0,
+          lastReviewWork: 0,
         }
         sessionLogs.set(session, current)
       }
@@ -167,6 +181,20 @@ export function createRuntime(options = {}) {
         current.stepsSinceProactive += 1
       } else if (event.type === 'tool/call' && event.data?.name === 'consult_advisor') {
         current.stepsSinceProactive = 0
+        // 模型自己问过顾问：顾问已经看过这一批工作。
+        current.lastConsultWork = current.workTotal
+      } else if (event.type === 'tool/call') {
+        // 其它工具调用 = 主模型真的干了活（读文件、跑命令、写产物）。
+        current.workTotal += 1
+      } else if (event.type === 'user/message') {
+        const kind = event.data?.source?.kind
+        if (kind === 'user') {
+          // 新的人工输入开启一段新工作：交付前审阅的「这一轮有没有干活」从这里算起。
+          current.lastUserWork = current.workTotal
+        } else if (kind === 'plugin:consult-advisor') {
+          // 插件注入的 notice 不是人工输入，不重置工作计数（否则防环会失效）。
+          current.stepsSinceProactive = 0
+        }
       }
       current.stuck.observeEvent(event)
       current.events.push(event)
@@ -199,8 +227,7 @@ export function createRuntime(options = {}) {
      * @param {object} session 会话对象。
      * @returns {number} 连续失败次数。
      */
-    consecutiveFailuresOf(session) {
-      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
+    consecutiveFailuresOf(session) {      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
       return current?.stuck.consecutiveFailures() ?? 0
     },
 
@@ -241,6 +268,11 @@ export function createRuntime(options = {}) {
           stepsSinceProactive: 0,
           proactiveReviews: 0,
           stuck: createSessionStuckTracker({ now }),
+          // 交付前审阅用的工作计数（见 reviewWorkState）。
+          workTotal: 0,
+          lastUserWork: 0,
+          lastConsultWork: 0,
+          lastReviewWork: 0,
         }
         sessionLogs.set(session, current)
       }
@@ -256,6 +288,40 @@ export function createRuntime(options = {}) {
     proactiveReviewCountOf(session) {
       const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
       return current?.proactiveReviews ?? 0
+    },
+
+    /**
+     * 读取该会话的「这一轮干了多少活」状态（供交付前审阅判断与防环）。
+     *
+     * 三个口径（对应上游 `stepsSinceReview` 的等价物）：
+     * - `hasWork`：自上一次**人工输入**以来，主模型有没有干过活（工具调用）。
+     * - `sinceReview`：自上一次审阅以来新干的活。没有新活 → 顾问刚看过，不该再审。
+     * - `consultedSinceUser`：自人工输入以来模型是否自己问过顾问——问过就说明
+     *   顾问已经看过这一批工作（上游的工具模式由模型自己决定何时问）。
+     * @param {object} session 会话对象。
+     * @returns {{hasWork: boolean, sinceReview: number, advisorSawAllWork: boolean}} 工作状态。
+     */
+    reviewWorkState(session) {
+      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
+      if (!current) return { hasWork: false, sinceReview: 0, advisorSawAllWork: false }
+      const work = current.workTotal ?? 0
+      const consult = current.lastConsultWork ?? 0
+      return {
+        hasWork: work - (current.lastUserWork ?? 0) > 0,
+        sinceReview: work - (current.lastReviewWork ?? 0),
+        // 模型自己问过顾问，而且此后没再干新活 → 顾问已经看过这一批。
+        advisorSawAllWork: consult > (current.lastUserWork ?? 0) && consult >= work,
+      }
+    },
+
+    /**
+     * 记一次审阅尝试：把工作基线推到当前位置（此后没有新活就不再审）。
+     * @param {object} session 会话对象。
+     */
+    noteReviewAttempted(session) {
+      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
+      if (!current) return
+      current.lastReviewWork = current.workTotal ?? 0
     },
 
     /**

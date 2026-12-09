@@ -17,8 +17,8 @@ The settings page, the composer model menu, and `/advisor` all write the same co
 | MiniMax Code | This plugin | Where it lives |
 |---|---|---|
 | Settings → **Advisor (Beta)** global switch | Settings → Advisor section (switch, model, reasoning effort, three strategies, scope, test response) | `client.js` registers `settings.section` |
-| Composer model menu → Advisor → pick a model | Advisor subpanel in the composer model menu (groups, search, thinking depth, switch) | `client.js` registers `conversation.input.model.options` |
-| `/advisor` slash command | `/advisor`, `/advisor on|off|status|test|reset|provider/model` | `src/advisor-command.js` |
+| Composer model menu → Advisor → pick a model | Composer toolbar Advisor capsule + floating control popover (switch, model picker, reasoning effort, mode, scope, probe, session stats) | `client.js` registers `conversation.input.right` |
+| `/advisor` slash command | `/advisor`, `/advisor on|off|status|test|models|reset|provider/model` | `src/advisor-command.js` |
 
 ## Install
 
@@ -68,15 +68,57 @@ Community indexes are also being updated: [Open Plugin Market](https://dshopen.o
 | **Hard-case consultation** | `breakthrough` | For coding, papers, slides, study, and trade-offs: silent normally, steps in on hard problems (`solve`/`decide`), conflicting evidence, or ≥2 consecutive tool failures; `compact` compresses early read-only output by default, up to 2 times per turn |
 | **Periodic patrol** | `proactive` | Hides the `consult_advisor` tool; the runtime automatically asks for a review on `agent/pre-step` every `reviewEverySteps` steps (default 10), fail-open on errors so the main loop is never blocked |
 
+On top of the three strategies sits a strategy-independent backstop: the **final review**
+(`finalReview`, on by default). When a turn is about to close (`agent/turn-stopping`), the
+runtime deterministically asks the advisor to review the work once — this is upstream
+MiniMax Code 0.8.5's `createFinalReviewHook`. It is the answer to the "the model will not
+call the tool on its own" problem: even when the model never asks, the advisor still sees
+the deliverable. If there is advice, the advice goes back to the main model so it can
+rewrite its reply; if the advisor has nothing to say (`NO_CONCERNS`), it stays silent.
+
+> **Boundary & host-iteration note**: Because DSH's `agent/turn-stopping` fires after the initial
+> reply is already committed, the initial draft remains in the session transcript. On the client,
+> the plugin claims its `<advisor-review>` notice as a collapsible "Advisor review" row and marks
+> the closing reply with a "Revised after advisor review" tail indicator (without deleting host
+> messages or overriding the user's Chat `foldedReplies` setting). Because DSH continues to
+> iterate rapidly and `turn-stopping` or client slot semantics may change, re-run
+> `node evaluation/probe-final-review.mjs` and verify the UI after host upgrades.
+
 ## Core features
 
 - **Full conversation + tool arguments**: rebuilds user messages, assistant text, tool call arguments and results, and non-offloaded image blocks; `compact` compresses early read-only output but keeps argument summaries.
+- **Final review before delivery** (upstream 0.8.5): the runtime asks the advisor once at turn close and hands any advice back to the main model so it rewrites its reply; silence by default (`NO_CONCERNS` does not disturb), with a per-turn cap that prevents feedback loops.
+- **A dedicated review prompt family**: reviews and tool consultations deliberately use two different prompts — the review family is silence-first and only reports what must change or be checked now; the mid-turn review and the final review share one byte-identical system prompt, with the stage note written after the transcript so the provider's prefix cache still hits.
+- **Reviews are not user words**: advice handed back to the main model is wrapped in `<advisor-review>` tags and says plainly that it came from the runtime, not the user.
 - **Unified outbound pipeline (`src/outbound.js`)**: applies path/email/long-number redaction and high-confidence credential handling to both text and tool arguments (`secretPolicy: 'mask' | 'block'`); `focus` hard-rejects on high-confidence credentials; optional per-send confirmation preview.
 - **No self-consultation**: automatically skipped when the main and advisor models are exactly the same.
 - **Connectivity test**: the settings "Test response" button and `/advisor test` share a real route probe.
+- **Reads the host model catalog**: `/advisor models` lists the providers and models this host currently supports (read engine-side through `ctx.llm` — the same data the desktop picker uses).
 - **Cross-vendor multimodal fallback**: if the advisor model does not support images, the payload is downgraded to text and retried once.
 - **Lightweight runtime stats**: the settings "Runtime stats" card and `/advisor status` show call counts, success/failure, average latency and cumulative tokens (metadata only, no message text).
 - **Zero-dependency modular frontend**: sources under `client-src/` are assembled into a single `client.js` by a dependency-free script.
+
+## DSH Go (phone)
+
+This plugin works with [DSH Go](https://github.com/ccch1mneyyy/dsh-Go), the third-party phone app for DSH. The adaptation has two layers:
+
+| Surface | What it takes | Where it shows |
+|---|---|---|
+| **Native tool card** | `{"dsh-go/view": …}` in the tool's `output.presentationMeta` (`src/dsh-go/card.js`) | **Every host**: the advisor's written review renders as a card in the dsh-go app; other hosts keep the generic tool row |
+| **Strip + stats panel** | the `dshGo` manifest in `package.json` plus the `ctx.dshGo` host half (`src/dsh-go/host.js`) | **Hosts with the dsh-go bridge**: a strip above the composer shows "Advisor on · N calls"; tapping it opens a stats panel |
+| **Advisor model picker** | the same, plus the host model catalog (`src/dsh-go/model-catalog.js`) | Same hosts: a "Pick Model" panel lists the provider / model **this host actually supports**; picking one writes the global config |
+
+Notes:
+
+- `ctx.dshGo` only exists on hosts with the bridge, so it is mounted with `ctx.inject(['dshGo'], …)` and **not** in the plugin's top-level `inject` — otherwise the plugin fails to start on hosts without the bridge.
+- **The native config form on the phone has no model picker**: it renders the plugin's `Config` schema, so a free-text field can only be typed. The real picker lives in the "Pick Model" panel, which reads `ctx.llm.listProviders()` / `listModels()` **engine-side** — the same route the desktop `model-control` uses.
+- Changing the provider in the panel also **corrects the model** (a model that is not in the new provider's catalog falls back to that provider's first model), so no mismatched route is ever written.
+- The panel and the strip carry **aggregate numbers only**, never message text. The advisor's advice itself already enters the conversation as the tool result, so the tool card may show it.
+- The panel has no "main model credits" row: the rate lives in the profile's `creditMultiplier`, which the host does not expose and the plugin has not wired up yet — better one row fewer than a fabricated zero.
+- `/advisor models` lists what the host supports on any host, not just dsh-go.
+- Installing on the phone's local engine: run `dsh plugin --profile web add /absolute/path/to/plugin` in the app's terminal; on a remote host, run it on that host.
+- Verify with `node sdk/plugin-kit/bin/check.mjs . --load` (the dsh-go SDK lives in that repository and is not published to npm).
+
 
 ## Data and privacy
 
@@ -100,6 +142,7 @@ See [SECURITY.md](SECURITY.md) for details.
 | `reasoningEffort` | Yes | Advisor reasoning effort; empty uses the adapter default |
 | `strategy` | Yes | `minimax` / `breakthrough` / `proactive` |
 | `reviewEverySteps` | Yes | Patrol interval for `proactive`, default `10` (1–100) |
+| `finalReview` | Yes | Final review before delivery, default `true` (upstream 0.8.5 final review) |
 | `scope` / `mainModels` | Yes | `all` or `selected` (only listed main models) |
 | `pilotPreset` | No (patch) | Pilot preset; empty means no filtering |
 | `maxConversationBytes` / `maxEvents` | No (patch) | Conversation byte budget / local event window limit |

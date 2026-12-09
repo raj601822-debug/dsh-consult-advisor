@@ -24,6 +24,10 @@ import {
 } from './src/config.js'
 import { createAdvisorCommand } from './src/advisor-command.js'
 import { createAdvisorState } from './src/advisor-state.js'
+import { applyDynamicChoiceFields, applyStaticChoiceFields, joinRoute, splitRoute } from './src/dsh-go/choice-fields.js'
+import { buildStatsText, createDshGoHost } from './src/dsh-go/host.js'
+import { readModelCatalog } from './src/dsh-go/model-catalog.js'
+import { createFinalReviewHook } from './src/final-review.js'
 import { mainModelSection, stuckNudge } from './src/policy.js'
 import { createProactivePreStep } from './src/proactive.js'
 import { probeAdvisorRoute, registerProbeRoute, registerStatsRoute } from './src/probe.js'
@@ -39,24 +43,43 @@ export const name = 'consult-advisor'
  * 只有 `.volatile()` 字段会进 settings 表单，而且它们在这里是**引用**：宿主改
  * 设置时把新值写进引用，插件不需要重载。四个字段就是 MiniMax 的
  * 「开关 + 顾问模型 + 推理强度」。
+ *
+ * 每个字段都带一条 `description`：DSH 的原生配置表单（DSH Go 手机端）用它当字段
+ * 标题与说明——取描述里开头那段中文（≤18 字）作标题、其余作说明，
+ * 所以这里写「顾问服务：……」这类中文前缀，表单里就不会露出英文键名。
+ * 描述用 `{ zh, en }` 双语，宿主按界面语言取。
  */
 export const Config = z.object({
   /** 全局开关；关闭时保留上次选择的顾问模型，重新打开即恢复。 */
-  enabled: z.boolean().default(false).volatile(),
-  /** 顾问路由的 provider（无预设默认模型，记住上次选择）。 */
-  provider: z.string().default('').volatile(),
-  /** 顾问路由的 model（无预设默认模型，记住上次选择）。 */
-  model: z.string().default('').volatile(),
+  enabled: z.boolean().default(false).volatile()
+    .description({ zh: '启用：打开后主模型可随时请顾问复核。', en: 'Enable: let the main model consult the advisor at any time.' }),
+  /** 组合顾问路由（`"provider/model"`）；DSH Go 原生表单用单个选择器一次选定，避免双字段异步联动延迟与校验冲突。 */
+  route: z.string().default('').volatile()
+    .description({ zh: '顾问模型：从这个宿主当前支持的模型里选。', en: 'Advisor model: pick one from the models this host supports.' }),
+  /** 顾问路由的 provider（在 DSH Go 原生表单隐藏，由 `route` 联动写回，供网页端 / 命令 / 运行时读取）。 */
+  provider: z.string().default('').volatile().hidden()
+    .description({ zh: '顾问服务：提供方路由名；手机端在「选择顾问模型」面板里点选。', en: 'Advisor service: the provider route; pick it in the "Choose advisor model" panel.' }),
+  /** 顾问路由的 model（在 DSH Go 原生表单隐藏，由 `route` 联动写回，供网页端 / 命令 / 运行时读取）。 */
+  model: z.string().default('').volatile().hidden()
+    .description({ zh: '顾问模型 ID：模型 id；手机端在「选择顾问模型」面板里点选。', en: 'Advisor model id; pick it in the "Choose advisor model" panel.' }),
   /** 顾问自己的推理强度；空串表示用适配器默认。 */
-  reasoningEffort: z.string().default('').volatile(),
+  reasoningEffort: z.string().default('').volatile()
+    .description({ zh: '推理强度：顾问自己的思考深度；留空用适配器默认。', en: "Reasoning effort: the advisor's own thinking depth; empty uses the adapter default." }),
   /** 协作模式：minimax（节点把关）、breakthrough（疑难会诊）或 proactive（定时巡检）。 */
-  strategy: z.string().default('minimax').volatile(),
+  strategy: z.string().default('minimax').volatile()
+    .description({ zh: '协作模式：节点把关 / 疑难会诊 / 定时巡检。', en: 'Strategy: checkpoint review / hard-case consultation / periodic patrol.' }),
   /** 定时巡检间隔步数（对齐 MiniMax Code v3.1.22 reviewEverySteps，默认 10 步）。 */
-  reviewEverySteps: z.number().default(10).volatile(),
+  reviewEverySteps: z.number().default(10).volatile()
+    .description({ zh: '巡检步数：定时巡检每隔多少步请顾问看一次。', en: 'Review every steps: how often the periodic patrol asks the advisor.' }),
   /** 生效范围：all（所有主模型）或 selected（仅指定主模型）。 */
-  scope: z.string().default('all').volatile(),
+  scope: z.string().default('all').volatile()
+    .description({ zh: '生效范围：全部主模型，或仅限指定的主模型。', en: 'Scope: all main models, or only the listed ones.' }),
+  /** 交付前收尾审阅：回合收尾时由宿主确定性地请顾问复核一次（上游 0.8.5 final review）。 */
+  finalReview: z.boolean().default(true).volatile()
+    .description({ zh: '交付前审阅：回合收尾时由运行时请顾问复核一次，有建议就让主模型改写回复。', en: 'Final review: the runtime asks the advisor once before the turn closes, and the main model rewrites its reply if there is advice.' }),
   /** 仅指定主模型时的白名单（每项形如 "provider/model"）。 */
-  mainModels: z.array(z.string()).default([]).volatile(),
+  mainModels: z.array(z.string()).default([]).volatile()
+    .description({ zh: '指定主模型：生效范围选「仅指定」时生效的主模型清单。', en: 'Main models: which main models are in scope when the scope is "selected".' }),
 })
 
 /**
@@ -83,11 +106,57 @@ export function apply(ctx, rawConfig) {
   // 会话级模型覆盖（`/advisor <provider>/<model>` 用）；开关永远读全局配置。
   const advisorState = createAdvisorState()
 
+  const initialNorm = normalizeConfig(rawConfig)
+  // 把 route / strategy / scope / reasoningEffort 改成 union-of-consts，
+  // 让 DSH Go 的原生配置表单把它们画成真正的选择器。
+  // 目录是运行时才知道的，所以这里就地重建 Config 的字段；
+  // 宿主每次 settings.describe() 都重新 schema.toJSON()，重建后立即生效。
+  applyStaticChoiceFields(z, Config, initialNorm.config)
+
+  let disposed = false
+  let catalogGroups = []
+  let lastCatalogSignature = ''
+  let lastRoute = initialNorm.config.route
+  let lastProvider = initialNorm.config.provider
+  let lastModel = initialNorm.config.model
+  let pendingRouteOverride = null
+  let pendingModelSync = null
+  let refreshTimer = null
+  let refreshEpoch = 0
+  let syncChain = Promise.resolve()
+
   /**
    * 现读配置：volatile 字段是引用，改设置后下一次读就是新值。
+   * 当 `route` 刚改完、异步写回 `provider/model` 尚未落盘时，先用 `pendingRouteOverride`。
    * @returns {{ok: boolean, config: object, problems: string[]}} 归一化结果。
    */
-  const current = () => normalizeConfig(rawConfig)
+  const current = () => {
+    const res = normalizeConfig(rawConfig)
+    if (pendingRouteOverride === null) return res
+    const merged = {
+      ...res.config,
+      provider: pendingRouteOverride.provider,
+      model: pendingRouteOverride.model,
+    }
+    const problems = []
+    if (merged.enabled) {
+      if (merged.provider === '') problems.push('enabled=true 时必须配置 provider')
+      if (merged.model === '') problems.push('enabled=true 时必须配置 model')
+    }
+    if (merged.maxOutputTokens > merged.maxInputTokens) {
+      problems.push('maxOutputTokens 不得大于 maxInputTokens')
+    }
+    return { ok: problems.length === 0, config: merged, problems }
+  }
+
+  const invalidateSettings = () => {
+    try {
+      const settings = typeof ctx.get === 'function' ? ctx.get('settings') : undefined
+      settings?.invalidate?.()
+    } catch {
+      // settings 服务未就绪时忽略。
+    }
+  }
 
   /**
    * 当前生效的顾问路由：会话覆盖优先，否则用全局配置。
@@ -163,6 +232,17 @@ export function apply(ctx, rawConfig) {
     runtime,
   }))
 
+  // 交付前收尾审阅（上游 0.8.5 final review）：回合收尾时由宿主确定性地请顾问复核一次，
+  // 有建议则把建议交回主模型重写回复。它与「主模型自己调工具」互补：模型不主动问时，
+  // 这条路径保证顾问仍然看过。
+  const disposeFinalReview = ctx.on('agent/turn-stopping', createFinalReviewHook({
+    ctx,
+    readConfig: () => current().config,
+    routeOf,
+    runtime,
+    advisorState,
+  }))
+
   // 提示词跟着开关走：关掉就整段消失；开启后按每步组装上下文动态匹配主模型与当前策略。
   let disposePrompt
   let disposeStuckContext
@@ -217,6 +297,58 @@ export function apply(ctx, rawConfig) {
   }
   syncPrompt()
 
+  // 宿主模型目录（ctx.llm.listProviders / listModels）：命令与 dsh-go 面板共用。
+  const readCatalog = () => readModelCatalog(ctx)
+
+  const resolveEntryId = () => {
+    // 1. 优先沿 fiber 链取 entry.options.id：dsh-settings 的 settings.mutate()
+    //    按 row.options.id（如 'consult-advisor'）查找，不认带树前缀的 'include:consult-advisor'。
+    let fiber = ctx.fiber
+    for (let depth = 0; depth < 8 && fiber !== undefined && fiber !== null; depth += 1) {
+      const optId = fiber.entry?.options?.id
+      if (typeof optId === 'string' && optId.length > 0) return optId
+      const next = fiber.parent?.fiber
+      if (next === fiber) break
+      fiber = next
+    }
+    // 2. 回退到 loader.locate()：它返回带树前缀的 entry.id（如 'include:consult-advisor'），剥去前缀。
+    try {
+      const located = typeof ctx.loader?.locate === 'function' ? ctx.loader.locate(ctx.fiber) : undefined
+      if (typeof located === 'string' && located.length > 0) {
+        const colon = located.lastIndexOf(':')
+        return colon >= 0 && colon < located.length - 1 ? located.slice(colon + 1) : located
+      }
+    } catch {
+      // 忽略未注入 loader 的测试上下文。
+    }
+    return CONFIG_NAMESPACE
+  }
+
+  const writeGlobal = async patch => {
+    const settings = typeof ctx.get === 'function' ? ctx.get('settings') : undefined
+    const entryId = resolveEntryId()
+    if (typeof settings?.mutate === 'function') {
+      const ops = Object.entries(patch).map(([key, value]) => (
+        value === '' ? { op: 'unset', path: [key] } : { op: 'set', path: [key], value }
+      ))
+      try {
+        await settings.mutate(entryId, ops)
+        return true
+      } catch (error) {
+        ctx.logger?.warn?.('consult-advisor: 写设置失败：%s', String(error))
+        return false
+      }
+    }
+    if (typeof settings?.update !== 'function') return false
+    try {
+      await settings.update(entryId, patch)
+      return true
+    } catch (error) {
+      ctx.logger?.warn?.('consult-advisor: 写设置失败：%s', String(error))
+      return false
+    }
+  }
+
   // `/advisor`：与设置页同一个全局开关（对齐 MiniMax），另支持会话级换模型与 `/advisor test` 测活。
   const disposeCommand = ctx.commands.register(
     createAdvisorCommand({
@@ -225,6 +357,7 @@ export function apply(ctx, rawConfig) {
       readStats: sessionId => runtime.statsOf(sessionId),
       writeSession: (sessionId, patch) => advisorState.set(sessionId, patch),
       resetSession: sessionId => advisorState.reset(sessionId),
+      readCatalog,
       probeRoute: params => {
         const config = current().config
         return probeAdvisorRoute(ctx, {
@@ -236,17 +369,7 @@ export function apply(ctx, rawConfig) {
           routeSandbox: config.routeSandbox,
         })
       },
-      writeGlobal: async patch => {
-        const settings = typeof ctx.get === 'function' ? ctx.get('settings') : undefined
-        if (typeof settings?.update !== 'function') return false
-        try {
-          await settings.update(CONFIG_NAMESPACE, patch)
-          return true
-        } catch (error) {
-          ctx.logger?.warn?.('consult-advisor: 写设置失败：%s', String(error))
-          return false
-        }
-      },
+      writeGlobal,
     }),
   )
 
@@ -254,14 +377,215 @@ export function apply(ctx, rawConfig) {
   const disposeProbeRoute = registerProbeRoute(ctx, () => current().config)
   const disposeStatsRoute = registerStatsRoute(ctx, runtime)
 
-  // 配置改动后同步提示词：设置页保存会触发 loader/volatile-update，
+  // DSH Go 原生插槽（状态条 + 输入框胶囊 + 顾问控制/统计面板 + 顾问模型选择面板）。
+  // 必须用 ctx.inject(['dshGo'], …)：dshGo 只在装了 dsh-go 桥接的主机上存在，
+  // 写进插件顶层 inject 会让没桥接的主机上整个插件起不来。
+  const dshGoHost = createDshGoHost({
+    readConfig: () => current().config,
+    readStats: sessionId => runtime.statsOf(sessionId),
+    readGlobalStats: () => runtime.globalStats(),
+    buildStatsText,
+    readCatalog,
+    writeGlobal,
+  })
+  let disposeDshGo = () => {}
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['dshGo'], scope => {
+      disposeDshGo = dshGoHost.register(scope) ?? (() => {})
+    })
+  }
+
+  const notifyDshGoChanged = () => {
+    try {
+      dshGoHost.notifyConfigChanged?.()
+    } catch {
+      // 忽略通知异常，避免影响主配置流程。
+    }
+  }
+
+  // 延迟到外层 configEditor.edit() 释放文件锁后再同步 route ↔ provider/model，避免同锁重入。
+  const schedulePatchSync = patch => {
+    if (pendingModelSync !== null) clearTimeout(pendingModelSync)
+    pendingModelSync = setTimeout(() => {
+      pendingModelSync = null
+      if (disposed) return
+      syncChain = syncChain.then(async () => {
+        if (disposed) return
+        const ok = await writeGlobal(patch)
+        if (disposed) return
+        if (ok) pendingRouteOverride = null
+        syncPrompt()
+        notifyDshGoChanged()
+      }, () => {})
+    }, 0)
+  }
+
+  const catalogSignatureOf = (groups, routeValue) => JSON.stringify([
+    routeValue,
+    groups.map(group => [
+      group?.id ?? '',
+      group?.name ?? '',
+      Array.isArray(group?.models) ? group.models.map(m => [m?.id ?? '', m?.name ?? '']) : [],
+    ]),
+  ])
+
+  const readRawScalar = key => {
+    const entry = rawConfig?.[key]
+    const raw = entry !== null && typeof entry === 'object' && typeof entry.get === 'function' ? entry.get() : entry
+    return typeof raw === 'string' ? raw.trim() : ''
+  }
+
+  const syncRouteFromPairIfNeeded = config => {
+    const rawProvider = readRawScalar('provider')
+    const rawModel = readRawScalar('model')
+    const rawRoute = readRawScalar('route')
+    if (rawProvider === '' && rawModel === '' && rawRoute !== '') {
+      const parsed = splitRoute(rawRoute)
+      if (parsed.provider !== '' && parsed.model !== '') {
+        lastRoute = rawRoute
+        lastProvider = parsed.provider
+        lastModel = parsed.model
+        schedulePatchSync({ provider: parsed.provider, model: parsed.model })
+        return
+      }
+    }
+    const expectedRoute = joinRoute(config.provider, config.model)
+    if (config.route !== expectedRoute && (lastRoute === expectedRoute || lastRoute === '')) {
+      lastRoute = expectedRoute
+      schedulePatchSync({ route: expectedRoute })
+    }
+  }
+
+  const refreshChoiceFields = async () => {
+    const epoch = ++refreshEpoch
+    let catalog
+    try {
+      catalog = await readModelCatalog(ctx)
+    } catch (error) {
+      // 读目录失败（典型如 inactive context 里拿不到 llm 服务）只降级，绝不把宿主带崩。
+      ctx.logger?.warn?.('consult-advisor: 读取模型目录失败，沿用上一份目录：%s', String(error?.message || error))
+      return
+    }
+    if (disposed || epoch !== refreshEpoch) return
+    // 目录暂不可用时保留上一份，别把模型选择项清空。
+    if (catalog?.error) {
+      if (catalog.error !== 'no_llm_service' && catalog.error !== 'llm_service_unavailable') {
+        ctx.logger?.warn?.('consult-advisor: 模型目录暂不可用（%s），沿用上一份目录', catalog.error)
+      }
+      return
+    }
+    catalogGroups = Array.isArray(catalog?.groups) ? catalog.groups : []
+    const config = current().config
+    const currentRoute = joinRoute(config.provider, config.model) || config.route
+    const nextSignature = catalogSignatureOf(catalogGroups, currentRoute)
+    if (nextSignature !== lastCatalogSignature) {
+      lastCatalogSignature = nextSignature
+      applyDynamicChoiceFields(z, Config, {
+        route: config.route,
+        provider: config.provider,
+        model: config.model,
+      }, catalogGroups)
+      invalidateSettings()
+    }
+    syncRouteFromPairIfNeeded(config)
+  }
+
+  const scheduleCatalogRefresh = (delayMs = 50) => {
+    if (disposed) return
+    if (refreshTimer !== null) clearTimeout(refreshTimer)
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null
+      if (!disposed) void refreshChoiceFields().catch(() => {})
+    }, delayMs)
+  }
+
+  // 启动先读一次，再持续跟随宿主适配器、凭据与外部模型配置变化重读：
+  // 宿主里其余 LLM 插件（如 llm-pi-ai / llm-deepseek / codex / qoder 等）
+  // 往往在 consult-advisor 之后注册，或等凭据服务就绪后才暴露模型目录。
+  void refreshChoiceFields().catch(() => {})
+  const disposeAdaptersUpdated = ctx.on?.('llm/adapters-updated', () => {
+    scheduleCatalogRefresh(50)
+  })
+  const disposeCredentialsUpdated = ctx.on?.('credentials/reference-updated', () => {
+    scheduleCatalogRefresh(50)
+  })
+  const disposeConfigReload = ctx.on?.('app-boot/config-reload', () => {
+    scheduleCatalogRefresh(50)
+  })
+  const disposeSettingsDocUpdated = ctx.on?.('settings/document-updated', ns => {
+    // 跳过自身命名空间，避免 invalidateSettings() 形成自激循环。
+    if (typeof ns === 'string' && ns === resolveEntryId()) return
+    scheduleCatalogRefresh(80)
+  })
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['credentials'], () => {
+      scheduleCatalogRefresh(20)
+    })
+    ctx.inject(['settings'], () => {
+      invalidateSettings()
+      if (pendingRouteOverride !== null) {
+        schedulePatchSync({ provider: pendingRouteOverride.provider, model: pendingRouteOverride.model })
+      } else {
+        syncRouteFromPairIfNeeded(current().config)
+      }
+    })
+  }
+
+  // 配置改动后同步提示词与组合路由：设置页保存会触发 loader/volatile-update，
   // 没触发时（例如直接改 patch）也不影响工具可见性——那个是每步现算的。
-  const disposeVolatile = ctx.on?.('loader/volatile-update', () => {
+  const disposeVolatile = ctx.on?.('loader/volatile-update', paths => {
+    // 必须直接读 rawConfig 原始标量，不能拿 normalizeConfig 派生后的 provider/model 来比：
+    // normalizeConfig 在 provider/model 为空时会自动从 route 派生，会导致误判「已同步」而跳过回写。
+    const rawRoute = readRawScalar('route')
+    const rawProvider = readRawScalar('provider')
+    const rawModel = readRawScalar('model')
+    const touched = Array.isArray(paths)
+      ? new Set(paths.map(p => (Array.isArray(p) && typeof p[0] === 'string' ? p[0] : '')).filter(Boolean))
+      : undefined
+    const routeTouched = touched ? touched.has('route') && !touched.has('provider') && !touched.has('model') : false
+    const pairTouched = touched ? (touched.has('provider') || touched.has('model')) : false
+    const routeChanged = rawRoute !== lastRoute
+    const pairChanged = rawProvider !== lastProvider || rawModel !== lastModel
+
+    if (routeTouched || (!pairTouched && routeChanged && !pairChanged)) {
+      const parsed = splitRoute(rawRoute)
+      lastRoute = rawRoute
+      lastProvider = parsed.provider
+      lastModel = parsed.model
+      const needsPairSync = parsed.provider !== rawProvider || parsed.model !== rawModel
+      pendingRouteOverride = needsPairSync ? parsed : null
+      applyDynamicChoiceFields(z, Config, {
+        route: rawRoute,
+        provider: parsed.provider,
+        model: parsed.model,
+      }, catalogGroups)
+      lastCatalogSignature = catalogSignatureOf(catalogGroups, rawRoute)
+      if (needsPairSync) {
+        schedulePatchSync({ provider: parsed.provider, model: parsed.model })
+      }
+    } else if (pairTouched || pairChanged) {
+      const expectedRoute = joinRoute(rawProvider, rawModel)
+      lastProvider = rawProvider
+      lastModel = rawModel
+      lastRoute = expectedRoute
+      pendingRouteOverride = null
+      applyDynamicChoiceFields(z, Config, {
+        route: expectedRoute,
+        provider: rawProvider,
+        model: rawModel,
+      }, catalogGroups)
+      lastCatalogSignature = catalogSignatureOf(catalogGroups, expectedRoute)
+      if (rawRoute !== expectedRoute) {
+        schedulePatchSync({ route: expectedRoute })
+      }
+    }
+
     const next = current()
     if (next.problems.length > 0) {
       ctx.logger?.warn?.('consult-advisor: 配置有问题，顾问保持不可用：%s', next.problems.join('；'))
     }
     syncPrompt()
+    notifyDshGoChanged()
   })
 
   const initial = current()
@@ -274,13 +598,28 @@ export function apply(ctx, rawConfig) {
   )
 
   return () => {
+    disposed = true
+    if (pendingModelSync !== null) {
+      clearTimeout(pendingModelSync)
+      pendingModelSync = null
+    }
+    if (refreshTimer !== null) {
+      clearTimeout(refreshTimer)
+      refreshTimer = null
+    }
     disposeTool()
     disposeProactive?.()
+    disposeFinalReview?.()
     disposeCommand?.()
     disposePrompt?.()
     disposeStuckContext?.()
     disposeProbeRoute?.()
     disposeStatsRoute?.()
+    disposeDshGo?.()
+    disposeAdaptersUpdated?.()
+    disposeCredentialsUpdated?.()
+    disposeConfigReload?.()
+    disposeSettingsDocUpdated?.()
     disposeVolatile?.()
     disposeInbox()
     disposeEvents()

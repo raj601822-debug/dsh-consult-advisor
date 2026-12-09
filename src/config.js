@@ -15,6 +15,7 @@ import { readValue } from './live.js'
 export const DEFAULTS = Object.freeze({
   enabled: false,
   pilotPreset: '',
+  route: '',
   provider: '',
   model: '',
   reasoningEffort: '',
@@ -69,6 +70,14 @@ export const DEFAULTS = Object.freeze({
   // 按调用传 agySandbox:true（agy --sandbox，终端受限）。纵深防御，默认关闭：
   // 契约靠 route-observer 的事后观测强制，不靠沙箱。
   routeSandbox: false,
+  // 交付前收尾审阅：回合收尾时由**宿主**确定性地请顾问复核一次（上游 0.8.5 final review）。
+  // 有建议则把建议交回主模型重写回复；顾问说 NO_CONCERNS 或调用失败则回合照常关闭。
+  // 与「主模型主动调工具」互为补充：模型不主动问时，这条路径保证顾问仍然看过。
+  finalReview: true,
+  // 收尾审阅的总预算（毫秒）：含确认、请求与解析。对齐上游 ADVISOR_CALL_TIMEOUT_MS。
+  finalReviewTimeoutMs: 300000,
+  // 同一轮里最多审几次（防自激循环的硬闸门）。
+  finalReviewMaxPerTurn: 2,
   // 疑难会诊模式（breakthrough）多信号「卡住」检测默认阈值（简单任务保持零打扰）。
   stuckConsecutiveErrorsThreshold: 2,
   stuckToolCallsThreshold: 16,
@@ -151,8 +160,16 @@ export function normalizeConfig(raw) {
 
   config.enabled = read('enabled', DEFAULTS.enabled) === true
   config.pilotPreset = text(read('pilotPreset', DEFAULTS.pilotPreset))
+  config.route = text(read('route', DEFAULTS.route))
   config.provider = text(read('provider', DEFAULTS.provider))
   config.model = text(read('model', DEFAULTS.model))
+  if (config.provider === '' && config.model === '' && config.route !== '') {
+    const slash = config.route.indexOf('/')
+    if (slash > 0 && slash < config.route.length - 1) {
+      config.provider = config.route.slice(0, slash).trim()
+      config.model = config.route.slice(slash + 1).trim()
+    }
+  }
   config.reasoningEffort = text(read('reasoningEffort', DEFAULTS.reasoningEffort))
   const rawStrategy = read('strategy', DEFAULTS.strategy)
   config.strategy = STRATEGIES.includes(rawStrategy) ? rawStrategy : DEFAULTS.strategy
@@ -192,6 +209,9 @@ export function normalizeConfig(raw) {
     ? threshold
     : DEFAULTS.refineThreshold
   config.maxRefinements = positiveInt(read('maxRefinements', DEFAULTS.maxRefinements), DEFAULTS.maxRefinements)
+  config.finalReview = read('finalReview', DEFAULTS.finalReview) === true
+  config.finalReviewTimeoutMs = positiveInt(read('finalReviewTimeoutMs', DEFAULTS.finalReviewTimeoutMs), DEFAULTS.finalReviewTimeoutMs)
+  config.finalReviewMaxPerTurn = positiveInt(read('finalReviewMaxPerTurn', DEFAULTS.finalReviewMaxPerTurn), DEFAULTS.finalReviewMaxPerTurn)
   config.stuckConsecutiveErrorsThreshold = positiveInt(read('stuckConsecutiveErrorsThreshold', DEFAULTS.stuckConsecutiveErrorsThreshold), DEFAULTS.stuckConsecutiveErrorsThreshold)
   config.stuckToolCallsThreshold = positiveInt(read('stuckToolCallsThreshold', DEFAULTS.stuckToolCallsThreshold), DEFAULTS.stuckToolCallsThreshold)
   config.stuckFileOpsThreshold = positiveInt(read('stuckFileOpsThreshold', DEFAULTS.stuckFileOpsThreshold), DEFAULTS.stuckFileOpsThreshold)
