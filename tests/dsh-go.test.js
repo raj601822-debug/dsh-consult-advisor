@@ -22,8 +22,6 @@ import {
   advisorModelPickerView,
   advisorPanelData,
   advisorPanelView,
-  advisorStripText,
-  advisorStripTone,
   resolveModelForProvider,
 } from '../src/dsh-go/views.js'
 
@@ -141,26 +139,6 @@ test('面板视图：缺数据的数字显示「—」而不是 0', () => {
   const flat = JSON.stringify(kv.items)
   assert.ok(flat.includes('—'))
   assert.ok(flat.includes('（未设置）'))
-})
-
-test('状态条：开关状态、模型名与调用次数都在 24 字内，未选模型给出 warn', () => {
-  const on = advisorStripText(CONFIG, { totalCalls: 3 })
-  assert.ok(on.includes('顾问'))
-  assert.ok(on.includes('3次'))
-  assert.ok([...on].length <= 24)
-  const onNoCalls = advisorStripText(CONFIG, undefined)
-  assert.ok(onNoCalls.includes('mmodel_latest'))
-  assert.ok(onNoCalls.includes('会诊'))
-  assert.ok([...onNoCalls].length <= 24)
-  const missingModel = advisorStripText({ enabled: true, strategy: 'minimax', provider: '', model: '' }, undefined)
-  assert.equal(missingModel, '顾问 未选模型')
-  const off = advisorStripText({ enabled: false, strategy: 'minimax' }, undefined)
-  assert.ok(off.includes('关'))
-  assert.equal(off.length, off.trim().length)
-  assert.equal([...off].length <= 24, true)
-  assert.equal(advisorStripTone(CONFIG), 'info')
-  assert.equal(advisorStripTone({ enabled: true, provider: '', model: '' }), 'warn')
-  assert.equal(advisorStripTone({ enabled: false }), 'muted')
 })
 
 // ── 宿主模型目录 ──────────────────────────────────────────────────────────
@@ -731,7 +709,7 @@ test('apply：loader.locate 返回 include:consult-advisor 时仍按 consult-adv
   }
 })
 
-test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回写 provider/model 并实时推送状态条', async () => {
+test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回写 provider/model', async () => {
   const { apply } = await import('../index.js')
   const listeners = new Map()
   let state = { enabled: true, route: '', provider: '', model: '', reasoningEffort: '', strategy: 'minimax' }
@@ -747,12 +725,12 @@ test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回�
     mainModels: { get: () => [] },
   }
 
-  const emittedStrips = []
+  const stripRegistrations = []
   const refreshedPanels = []
   const panels = new Map()
   const dshGo = {
-    strip(_id, fn) {
-      fn({ sessionId: 's1' }, payload => emittedStrips.push(payload))
+    strip(id) {
+      stripRegistrations.push(id)
     },
     panel(id, def) {
       panels.set(id, def)
@@ -798,8 +776,9 @@ test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回�
   const dispose = apply(ctx, raw)
   try {
     await new Promise(r => setTimeout(r, 20))
-    assert.equal(emittedStrips.at(-1)?.text, '顾问 未选模型')
-    assert.equal(emittedStrips.at(-1)?.tone, 'warn')
+    assert.deepEqual(stripRegistrations, [], '插件不再注册 composer.strip：输入框只保留下面那个「顾问」胶囊')
+    assert.ok(panels.has('advisor-stats'))
+    assert.ok(panels.has('advisor-model'))
 
     // 模拟用户在 DSH Go 原生设置页从空值首次选择 route -> qoder/qoder_pro。
     state.route = 'qoder/qoder_pro'
@@ -809,15 +788,12 @@ test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回�
     assert.equal(state.provider, 'qoder', '必须真正把 provider 落盘写入，不能被 normalizeConfig 派生值掩盖')
     assert.equal(state.model, 'qoder_pro', '必须真正把 model 落盘写入')
     assert.ok(mutateCalls.length >= 1)
-    assert.ok(emittedStrips.at(-1)?.text.includes('qoder_pro'), '状态条应立即刷新显示所选模型')
-    assert.equal(emittedStrips.at(-1)?.tone, 'info')
 
     // 模拟用户在顾问控制面板切换协作模式与推理强度，验证 await 写入并返回 refresh。
     const statsPanel = panels.get('advisor-stats')
     const stRes = await statsPanel.actions['advisor-strategy']({ sessionId: 's1' }, { value: { value: 'breakthrough' } })
     assert.equal(state.strategy, 'breakthrough')
     assert.ok(Array.isArray(stRes) && stRes.some(e => e.type === 'refresh'))
-    assert.ok(emittedStrips.at(-1)?.text.includes('会诊'))
 
     const efRes = await statsPanel.actions['advisor-effort']({ sessionId: 's1' }, { value: { value: 'high' } })
     assert.equal(state.reasoningEffort, 'high')

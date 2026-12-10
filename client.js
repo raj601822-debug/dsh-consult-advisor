@@ -1600,6 +1600,8 @@ window.__ModuleLoader__.load({
           : 10
         var scopeMode = value.scope === 'selected' ? 'selected' : 'all'
         var mainModels = normalizeStringList(value.mainModels)
+        // 交付前收尾审阅开关（与设置页同一个 finalReview 字段，默认开启）。
+        var finalReview = value.finalReview !== false
 
         var openState = useState(false)
         var open = openState[0]
@@ -1841,6 +1843,11 @@ window.__ModuleLoader__.load({
           if (nextScope !== scopeMode) {
             runMutate([{ op: 'set', path: ['scope'], value: nextScope }])
           }
+        }
+
+        var toggleFinalReview = function () {
+          if (locked) return
+          runMutate([{ op: 'set', path: ['finalReview'], value: !finalReview }])
         }
 
         var toggleMainModel = function (entry) {
@@ -2119,6 +2126,23 @@ window.__ModuleLoader__.load({
                     disabled: locked,
                     onClick: function () { chooseScope('selected') },
                   }, t.capsuleSelectedPrefix + mainModels.length + t.capsuleSelectedSuffix))),
+
+              // 交付前审阅开关（与设置页同一个 finalReview 字段）
+              h('div', { className: 'ca-popSection' },
+                h('div', { className: 'ca-popSectionHead' },
+                  h('span', null, t.finalReview),
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-switch',
+                    role: 'switch',
+                    'aria-checked': finalReview,
+                    'aria-label': t.finalReview,
+                    'data-on': finalReview ? 'true' : 'false',
+                    'data-final-review': finalReview ? 'true' : 'false',
+                    title: t.finalReviewHint,
+                    disabled: locked || !enabled,
+                    onClick: toggleFinalReview,
+                  }, h('span', { className: 'ca-knob' })))),
 
               unavailable ? h('div', { className: 'ca-menuNotice' }, t.unavailable) : null,
               failed ? h('div', { className: 'ca-error' }, t.failed) : null)

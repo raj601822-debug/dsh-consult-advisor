@@ -13,7 +13,7 @@ The direction of this plugin: **give any model combination an independent adviso
 - Full conversation plus tool arguments are sent out through unified redaction and credential policy.
 - Single-dispatch contract: observing a second real spawn or a native tool step on the advisor side discards the whole advice.
 - Cross-vendor multimodal fallback, connectivity probe, and lightweight runtime stats.
-- Zero-dependency modular frontend and 226 offline unit tests.
+- Zero-dependency modular frontend and a full offline unit-test suite.
 
 ## Next, by priority
 

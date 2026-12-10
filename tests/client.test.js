@@ -280,8 +280,12 @@ test('scope.effect 不会把刚拿到的 form/remote/locale 句柄立即清成 n
   const pop = findNodes(tree, n => n.props?.['data-advisor-popover'] === 'true')[0]
   assert.ok(pop, 'should render advisor control popover')
   const switchBtns = findNodes(pop, n => n.type === 'button' && n.props?.role === 'switch')
-  assert.equal(switchBtns.length, 1, 'open popover should expose a single switch in header')
-  assert.equal(switchBtns[0].props['aria-label'], '关闭顾问')
+  const headerSwitch = switchBtns.filter(n => n.props?.['aria-label'] === '关闭顾问' || n.props?.['aria-label'] === '开启顾问')
+  assert.equal(headerSwitch.length, 1, 'open popover should expose a single header switch')
+  const finalReviewSwitch = switchBtns.filter(n => n.props?.['data-final-review'] !== undefined)
+  assert.equal(finalReviewSwitch.length, 1, 'popover should expose the 交付前审阅 switch')
+  assert.equal(finalReviewSwitch[0].props['data-final-review'], 'true', 'final review defaults to on')
+  assert.equal(finalReviewSwitch[0].props.disabled, false, 'switch is usable while advisor is on')
 
   // 点「更换」钻入模型选择器。
   const pickModelBtn = findNodes(pop, n => n.type === 'button' && n.props?.['data-action'] === 'capsule-pick-model')[0]
@@ -1262,6 +1266,93 @@ test('交付前审阅 UI：注册 AdvisorReviewRow 与 turnTail 修订尾注，�
   const tailBody = findNodes(tailTree, n => n.props?.['data-advisor-revision-body'] === 'true')[0]
   assert.ok(tailBody)
   assert.ok(collectText(tailBody).join(' ').includes('请按 report.md 里的数值重写'))
+
+  harness.unmount()
+  ctx.dispose()
+})
+
+test('桌面端胶囊：交付前审阅开关可切换并写入 finalReview=false', async () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+  const mutates = []
+  const formValue = {
+    enabled: true,
+    provider: 'antigravity',
+    model: 'gemini-4-hydrogen-medium',
+    reasoningEffort: '',
+    finalReview: true,
+  }
+
+  ctx.provide('locale', {
+    getSnapshot: () => ({ active: 'zh-CN' }),
+    subscribe: () => () => {},
+  })
+  ctx.provide('configForms', {
+    get: ns => {
+      assert.equal(ns, 'consult-advisor')
+      return {
+        getSnapshot: () => ({ status: 'ready', writable: true, value: { ...formValue } }),
+        subscribe: () => () => {},
+        async mutate(ops) {
+          mutates.push(ops)
+          for (const op of ops) {
+            if (op.op === 'set' && op.path.length === 1) formValue[op.path[0]] = op.value
+          }
+          return true
+        },
+      }
+    },
+  })
+  ctx.provide('remote', {
+    session: {
+      async modelCatalog() {
+        return {
+          ok: true,
+          value: { groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen Medium' }] }] },
+        }
+      },
+    },
+  })
+  ctx.provide('remote.session', {})
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => {
+      registrations.push({ meta, component })
+      return () => {}
+    },
+  })
+
+  mod.apply(ctx)
+
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  assert.ok(capsuleReg, 'should register conversation.input.right')
+
+  let tree = harness.render(capsuleReg.component, { locked: false, sessionId: 'sess-fr' })
+  await flush()
+  tree = harness.rerender()
+  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0].props.onClick()
+  tree = harness.rerender()
+  await flush()
+  tree = harness.rerender()
+
+  const pop = findNodes(tree, n => n.props?.['data-advisor-popover'] === 'true')[0]
+  assert.ok(pop, 'should render advisor control popover')
+  assert.ok(collectText(pop).join(' ').includes('交付前审阅'), 'popover should label the 交付前审阅 switch')
+
+  const sw = findNodes(pop, n => n.type === 'button' && n.props?.['data-final-review'] !== undefined)[0]
+  assert.ok(sw, 'should render the 交付前审阅 switch')
+  assert.equal(sw.props['data-final-review'], 'true')
+  assert.equal(sw.props['aria-checked'], true)
+
+  sw.props.onClick()
+  await flush()
+  assert.equal(mutates.length, 1)
+  assert.equal(mutates[0].length, 1)
+  assert.equal(mutates[0][0].op, 'set')
+  assert.equal(mutates[0][0].path.join('.'), 'finalReview')
+  assert.equal(mutates[0][0].value, false)
 
   harness.unmount()
   ctx.dispose()

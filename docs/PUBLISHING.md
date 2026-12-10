@@ -21,7 +21,7 @@ change code → npm run check && npm test → bump version → merge to main →
 
 ```bash
 npm run check          # client.js matches client-src/ + syntax checks
-npm test               # 226 offline unit tests
+npm test               # offline unit tests (count: see npm test output)
 npm pack --dry-run     # inspect the packed file list
 ```
 

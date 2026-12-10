@@ -1,21 +1,18 @@
 /**
- * DSH Go 原生视图构建（工具卡 / 面板 / 状态条）。
+ * DSH Go 原生视图构建（工具卡 / 面板）。
  *
  * 纯函数：只吃插件已有的结果与统计，不读时间以外的外部状态。
  * 组件与预算对齐 DSH Go 的原生插件协议（`docs/plugins/components.md`）：
  * - 工具卡：≤ 8 KiB、40 节点、深度 6、单个 stack/row ≤ 16 子节点、文字 ≤ 2000 字；
- * - 面板：≤ 32 KiB、120 节点、深度 8、文字 ≤ 2000 字；
- * - 状态条：≤ 2 KiB、8 节点、深度 3、文字 ≤ 200 字。
+ * - 面板：≤ 32 KiB、120 节点、深度 8、文字 ≤ 2000 字。
  *
- * 隐私边界：面板与状态条只推**聚合数字**，绝不推会话原文；
+ * 隐私边界：面板只推**聚合数字**，绝不推会话原文；
  * 工具卡里的建议正文本来就会作为工具结果进入对话记录，所以可以显示。
  */
 
-/** 建议正文在工具卡里的字数上限（中文一字 3 字节，留足 8 KiB 预算）。 */
+/**
+ * 建议正文在工具卡里的字数上限（中文一字 3 字节，留足 8 KiB 预算）。 */
 const ADVICE_CHARS = 1200
-
-/** 状态条文字的字数上限（协议上限 24 字，留一点余量）。 */
-const STRIP_CHARS = 24
 
 /**
  * 顾问结果状态 → 卡片标题后缀、语气与说明。
@@ -295,49 +292,6 @@ export function advisorPanelData(config, stats, globalStats) {
     // 免得显示一个恒为 0 的编造值。
     sessionCount: g.sessionCount ?? 0,
   }
-}
-
-/**
- * 状态条文字：一行说清顾问开没开、用的什么模式、本会话调了几次。
- * @param {{enabled: boolean, strategy: string}} config 当前配置。
- * @param {object|undefined} stats 会话统计快照。
- * @returns {string} 状态条文字（≤ 24 字）。
- */
-export function advisorStripText(config, stats) {
-  if (!config?.enabled) return '顾问 关'
-  const model = typeof config.model === 'string' ? config.model.trim() : ''
-  const provider = typeof config.provider === 'string' ? config.provider.trim() : ''
-  if (provider === '' || model === '') return '顾问 未选模型'
-
-  const calls = typeof stats?.totalCalls === 'number' && stats.totalCalls > 0 ? stats.totalCalls : 0
-  const strategyShort = {
-    minimax: '把关',
-    breakthrough: '会诊',
-    proactive: '巡检',
-  }[config.strategy] ?? '把关'
-  const prefix = '顾问 '
-  const suffix = calls > 0 ? ` · ${calls}次` : ` · ${strategyShort}`
-  const budget = STRIP_CHARS - [...prefix].length - [...suffix].length
-  const modelChars = [...model]
-  const shownModel = modelChars.length <= budget
-    ? model
-    : `${modelChars.slice(0, Math.max(1, budget - 1)).join('')}…`
-  const raw = `${prefix}${shownModel}${suffix}`
-  const rawChars = [...raw]
-  return rawChars.length <= STRIP_CHARS ? raw : `${rawChars.slice(0, STRIP_CHARS - 1).join('')}…`
-}
-
-/**
- * 状态条语气。
- * @param {{enabled: boolean, provider?: string, model?: string}} config 当前配置。
- * @returns {string} 语气。
- */
-export function advisorStripTone(config) {
-  if (!config?.enabled) return 'muted'
-  const provider = typeof config.provider === 'string' ? config.provider.trim() : ''
-  const model = typeof config.model === 'string' ? config.model.trim() : ''
-  if (provider === '' || model === '') return 'warn'
-  return 'info'
 }
 
 /** DSH Go 每个 options 组件协议上限为 8 项，分页时为翻页项留出槽位。 */

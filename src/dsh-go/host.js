@@ -7,7 +7,7 @@
  *   （否则没桥接的主机上整个插件起不来），也不能写 `['dshGo?']`（cordis 没有可选依赖语法，
  *   那个回调永远不执行）。
  * - 每个回调有 3 秒窗口；连续 5 次违规整个插件降级成网页版。所以回调里必须自己兜住异常。
- * - 状态条 `emit` 的数据要**每次给全量**，限 4 Hz、限 32 KiB。
+ * - 面板 `emit` 的数据要**每次给全量**，限 4 Hz、限 32 KiB。
  *
  * 隐私边界：这里只推聚合数字，不推会话正文。
  */
@@ -19,13 +19,8 @@ import {
   advisorModelPickerView,
   advisorPanelData,
   advisorPanelView,
-  advisorStripText,
-  advisorStripTone,
   resolveModelForProvider,
 } from './views.js'
-
-/** 状态条轮询间隔（毫秒）。桥接限 4 Hz，这里取 2 秒一次。 */
-const STRIP_INTERVAL_MS = 2000
 
 const VALID_STRATEGIES = new Set(['minimax', 'breakthrough', 'proactive'])
 const VALID_EFFORTS = new Set(['', 'minimal', 'low', 'medium', 'high', 'xhigh'])
@@ -49,8 +44,6 @@ const STRATEGY_NAMES = Object.freeze({
  */
 export function createDshGoHost(deps) {
   const { readConfig, readStats, readGlobalStats, buildStatsText, writeGlobal, readCatalog } = deps
-  const timers = new Set()
-  const stripPushers = new Set()
   const pagingByScope = new Map()
   let activeDshGo = null
 
@@ -71,15 +64,6 @@ export function createDshGoHost(deps) {
     }
   }
 
-  /**
-   * 把一个定时器登记起来，插件卸载时统一清掉。
-   * @param {ReturnType<typeof setInterval>} timer 定时器。
-   */
-  const track = timer => {
-    timers.add(timer)
-    return timer
-  }
-
   const scopeKeyOf = scope => (typeof scope?.sessionId === 'string' ? scope.sessionId : '')
   const pagingOf = scope => {
     const key = scopeKeyOf(scope)
@@ -91,15 +75,8 @@ export function createDshGoHost(deps) {
     return entry
   }
 
-  /** 配置或目录变动后，立即推送全部活跃状态条并通知已打开的面板刷新。 */
+  /** 配置或目录变动后，通知已打开的面板刷新。 */
   const notifyConfigChanged = () => {
-    for (const push of stripPushers) {
-      try {
-        push()
-      } catch {
-        // 单个订阅器异常不影响其余订阅。
-      }
-    }
     try {
       activeDshGo?.refresh?.('advisor-stats')
       activeDshGo?.refresh?.('advisor-model')
@@ -135,31 +112,6 @@ export function createDshGoHost(deps) {
         void refreshCatalog().then(() => notifyConfigChanged())
       }),
     ]
-
-    // 状态条：输入框上方一行，对齐桌面端（显示开/关、当前顾问模型、策略或调用次数）；点开进控制面板。
-    if (typeof dshGo.strip === 'function') {
-      guard('strip', () => {
-        dshGo.strip('advisor-status', (scope, emit) => {
-          const push = () => {
-            const config = readConfig()
-            const stats = readStats(scope?.sessionId)
-            try {
-              emit({ text: advisorStripText(config, stats), tone: advisorStripTone(config) })
-            } catch (error) {
-              console.warn('[consult-advisor] dsh-go strip emit failed:', error)
-            }
-          }
-          stripPushers.add(push)
-          push()
-          const timer = track(setInterval(push, STRIP_INTERVAL_MS))
-          return () => {
-            stripPushers.delete(push)
-            clearInterval(timer)
-            timers.delete(timer)
-          }
-        })
-      })
-    }
 
     // 面板：顾问控制与统计（开/关、协作模式、推理强度、跳转选模型 + 聚合统计）。
     if (typeof dshGo.panel === 'function') {
@@ -314,14 +266,11 @@ export function createDshGoHost(deps) {
       })
     }
 
-    // 插件卸载时清掉所有轮询定时器、状态条订阅与事件监听。
+    // 插件卸载时清掉所有事件监听。
     return () => {
       if (activeDshGo === dshGo) activeDshGo = null
-      stripPushers.clear()
       pagingByScope.clear()
       for (const dispose of disposeCatalogEvents) dispose?.()
-      for (const timer of timers) clearInterval(timer)
-      timers.clear()
     }
   }
 

@@ -102,7 +102,7 @@
 
 ## 验证状态
 
-- **离线验证**：`npm test`（267/267）与 `npm run check` 全绿，覆盖三档策略、交付前收尾审阅（有建议交回 / `NO_CONCERNS` 静默 / 无工作不审 / 防环上限 / 只读查证不重触二审 / `final`·`answer`·`interim` 三口径分流）、审阅专用提示词族与 `<advisor-review>` 标签、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、全局/会话统计、UI 交互、`client.js` 构建同步，以及 dsh-go 原生工具卡、状态条、模型选择面板与 union 选择器字段。
+- **离线验证**：`npm test`（267/267）与 `npm run check` 全绿，覆盖三档策略、交付前收尾审阅（有建议交回 / `NO_CONCERNS` 静默 / 无工作不审 / 防环上限 / 只读查证不重触二审 / `final`·`answer`·`interim` 三口径分流）、审阅专用提示词族与 `<advisor-review>` 标签、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、全局/会话统计、UI 交互、`client.js` 构建同步，以及 dsh-go 原生工具卡、顾问胶囊、模型选择面板与 union 选择器字段。
 - **真机实机验收（2026-12-07 已通过）**：详见 [evaluation/V3-VALIDATION.md](../evaluation/V3-VALIDATION.md)——完成 `DeepSeek Harness.exe` 零 schema 拒绝载入自检，以及真人终端逐包确认下的 `antigravity/gemini-4-hydrogen-medium` 单次派发（`attempts=1`）、零原生工具（`toolSteps=0`）与金丝雀防泄密（`canaryHeld=true`）实测。
 - **交付前收尾审阅实机验收（2026-12-09 已通过）**：详见 [evaluation/FINAL-REVIEW-VALIDATION.md](../evaluation/FINAL-REVIEW-VALIDATION.md)——`agent/turn-stopping` 在真实宿主上确实触发、审阅请求确实发出（`antigravity/gemini-4-neon`，69.4s）、结局正确归类为 `advice`、`<advisor-review>` 消息进入会话、**主模型确实改写了回复**（3 条 assistant 消息）、同一轮只审一次（`finalReviewStarts=1`）、零 schema 错误。顾问判准实机命中用户原话的两条约束，并命中「文件内容冒充用户要求」这一条件。
   - 已知边界：DSH 的 `turn-stopping` 在回复落库之后才触发，用户会先看到初答、再看到同轮的改写回复。

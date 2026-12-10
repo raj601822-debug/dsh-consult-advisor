@@ -103,7 +103,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 | 位置 | 需要什么 | 覆盖范围 |
 |---|---|---|
 | **原生工具卡** | 工具的 `output.presentationMeta` 里放 `{"dsh-go/view": …}`（见 `src/dsh-go/card.js`） | **所有主机**：顾问建议在 dsh-go App 里画成卡片，其他主机照旧显示通用工具行 |
-| **状态条 + 统计面板** | `package.json` 的 `dshGo` 清单 + `ctx.dshGo` 宿主半侧（见 `src/dsh-go/host.js`） | **装了 dsh-go 桥接的主机**：输入框上方状态条显示「顾问 开 · N 次」，点开是只含聚合数字的统计面板 |
+| **胶囊 + 统计面板** | `package.json` 的 `dshGo` 清单 + `ctx.dshGo` 宿主半侧（见 `src/dsh-go/host.js`） | **装了 dsh-go 桥接的主机**：输入框胶囊行里的「顾问」胶囊点开是只含聚合数字的统计面板 |
 | **顾问模型选择面板** | 同上 + `ctx.llm` 的模型目录（见 `src/dsh-go/model-catalog.js`） | 同上：「选择顾问模型」面板列出**这个宿主当前支持**的 provider / model，点选即写入全局配置 |
 
 要点：
@@ -112,7 +112,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 - **手机端的原生配置表单现在有真正的下拉**：`provider` / `model` / `Strategy` / `Scope` / `Reasoning effort` 这些字段在 schema 里是 **union-of-consts**，dsh-go 会把它们画成选择器（`string` 字段只能手填）。下拉里的选项来自**这个宿主当前支持的模型**——插件在启动时读 `ctx.llm.listProviders()` / `listModels()`，就地重建这几个字段的 schema（宿主每次读配置都会重新序列化 schema，所以立刻生效）。模型下线的旧值仍会被保留为合法选项，不会让插件加载失败。
 - **手机端的原生配置表单没有模型选择器**：它渲染的是插件 `Config` 的 schema，自由字符串字段只能手填。真正的选择器在「选择顾问模型」面板里——它在**引擎侧**读 `ctx.llm.listProviders()` / `listModels()`，与桌面端 `model-control` 同一套取法。
 - 面板里换 provider 会**同时校正 model**（新 provider 目录里没有旧 model 就退回它的第一个模型），不会留下配不上的路由。
-- 面板与状态条**只推聚合数字，不含会话正文**；顾问建议正文本来就会作为工具结果进对话记录，所以工具卡里可以显示。
+- 面板**只推聚合数字，不含会话正文**；顾问建议正文本来就会作为工具结果进对话记录，所以工具卡里可以显示。
 - 面板不显示「主模型 credits」：倍率要读 profile 的 `creditMultiplier`，宿主不暴露它，插件侧也还没接线——宁可少一行，也不显示恒为 0 的编造值。
 - 想知道这个宿主支持哪些模型，随时可以 `/advisor models`（任何主机都能用，不限 dsh-go）。
 - 手机本机引擎装插件：在 App 的「终端」里执行 `dsh plugin --profile web add /绝对路径/你的插件`；远程主机在主机上执行。

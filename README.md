@@ -105,7 +105,7 @@ This plugin works with [DSH Go](https://github.com/ccch1mneyyy/dsh-Go), the thir
 | Surface | What it takes | Where it shows |
 |---|---|---|
 | **Native tool card** | `{"dsh-go/view": …}` in the tool's `output.presentationMeta` (`src/dsh-go/card.js`) | **Every host**: the advisor's written review renders as a card in the dsh-go app; other hosts keep the generic tool row |
-| **Strip + stats panel** | the `dshGo` manifest in `package.json` plus the `ctx.dshGo` host half (`src/dsh-go/host.js`) | **Hosts with the dsh-go bridge**: a strip above the composer shows "Advisor on · N calls"; tapping it opens a stats panel |
+| **Capsule + stats panel** | the `dshGo` manifest in `package.json` plus the `ctx.dshGo` host half (`src/dsh-go/host.js`) | **Hosts with the dsh-go bridge**: the "Advisor" capsule in the composer opens a stats panel that carries aggregate numbers only |
 | **Advisor model picker** | the same, plus the host model catalog (`src/dsh-go/model-catalog.js`) | Same hosts: a "Pick Model" panel lists the provider / model **this host actually supports**; picking one writes the global config |
 
 Notes:
@@ -113,7 +113,7 @@ Notes:
 - `ctx.dshGo` only exists on hosts with the bridge, so it is mounted with `ctx.inject(['dshGo'], …)` and **not** in the plugin's top-level `inject` — otherwise the plugin fails to start on hosts without the bridge.
 - **The native config form on the phone has no model picker**: it renders the plugin's `Config` schema, so a free-text field can only be typed. The real picker lives in the "Pick Model" panel, which reads `ctx.llm.listProviders()` / `listModels()` **engine-side** — the same route the desktop `model-control` uses.
 - Changing the provider in the panel also **corrects the model** (a model that is not in the new provider's catalog falls back to that provider's first model), so no mismatched route is ever written.
-- The panel and the strip carry **aggregate numbers only**, never message text. The advisor's advice itself already enters the conversation as the tool result, so the tool card may show it.
+- The panel carries **aggregate numbers only**, never message text. The advisor's advice itself already enters the conversation as the tool result, so the tool card may show it.
 - The panel has no "main model credits" row: the rate lives in the profile's `creditMultiplier`, which the host does not expose and the plugin has not wired up yet — better one row fewer than a fabricated zero.
 - `/advisor models` lists what the host supports on any host, not just dsh-go.
 - Installing on the phone's local engine: run `dsh plugin --profile web add /absolute/path/to/plugin` in the app's terminal; on a remote host, run it on that host.
