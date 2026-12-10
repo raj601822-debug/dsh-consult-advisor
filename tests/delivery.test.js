@@ -7,6 +7,8 @@ import {
   classifyToolCalls,
   classifyTurnDelivery,
   extractCommandText,
+  hasArtifactClaim,
+  isExplicitArtifactMutation,
   isPendingReport,
   isReadOnlyShellCommand,
 } from '../src/delivery.js'
@@ -51,12 +53,16 @@ test('命令文本提取兼容字符串与对象两种参数形态', () => {
   assert.equal(extractCommandText(undefined), '')
 })
 
-test('只读命令判定：写操作标记一票否决', () => {
+test('只读命令判定：写操作标记一票否决，安全 git/rg 查询放行', () => {
   assert.equal(isReadOnlyShellCommand('Get-ChildItem .'), true)
   assert.equal(isReadOnlyShellCommand('cat a.log 2>&1'), true)
+  assert.equal(isReadOnlyShellCommand('git status'), true)
+  assert.equal(isReadOnlyShellCommand('git log -n 5 --oneline'), true)
+  assert.equal(isReadOnlyShellCommand('rg "finalReview" src/'), true)
   assert.equal(isReadOnlyShellCommand('Set-Content a.txt x'), false)
   assert.equal(isReadOnlyShellCommand(''), false)
   assert.equal(isReadOnlyShellCommand('npm install'), false)
+  assert.equal(isReadOnlyShellCommand('git commit -m wip'), false)
 })
 
 test('等待类措辞识别：中文与英文都覆盖，普通完成语不算等待', () => {
@@ -130,15 +136,21 @@ test('分类分布统计', () => {
   assert.deepEqual(summary, { mutating: 1, readonly: 2, async: 1, unknown: 0, total: 4 })
 })
 
-test('交付判定：只有「全只读/挂起 + 有挂起动作 + 回复在等」才算中途汇报', () => {
-  // 没有工具调用：纯回答本身就是交付。
+test('交付判定：区分实质交付（final）、纯只读回答（answer）与中途汇报（interim）', () => {
+  // 没有工具调用：按默认 final 语义。
   assert.equal(classifyTurnDelivery([], '结论如下'), 'final')
   // 有写类动作：交付。
   assert.equal(classifyTurnDelivery([{ name: 'write' }], '已完成改写'), 'final')
   // 出现无法分类的工具：保守按交付处理（宁可多审，不漏审）。
   assert.equal(classifyTurnDelivery([{ name: 'mcp__x__y' }], '还在跑，稍后复查'), 'final')
-  // 全是只读、没有挂起动作：只读结论本身就是交付（审计、状态查询）。
-  assert.equal(classifyTurnDelivery([{ name: 'read' }], '检查完毕，未发现问题'), 'final')
+  // 全是只读、没有挂起动作、且未声称改动产物：纯只读回答（换口径审，不关闸）。
+  assert.equal(classifyTurnDelivery([{ name: 'read' }], '检查完毕，未发现问题'), 'answer')
+  // 零写入却声称「已修改/已修复」：防谎报，升级回 final 严审。
+  assert.equal(classifyTurnDelivery([{ name: 'read' }], '已修改 src/a.js 并修复了该问题'), 'final')
+  assert.equal(classifyTurnDelivery([{ name: 'read' }], 'I updated the file and committed the patch.'), 'final')
+  // 明确否定未改动：仍属只读回答，不误判为谎报。
+  assert.equal(classifyTurnDelivery([{ name: 'read' }], '核对完毕，未修改任何文件，也未提交。'), 'answer')
+  assert.equal(classifyTurnDelivery([{ name: 'read' }], 'Checked logs; did not modified the file, no changes made.'), 'answer')
   // 有挂起动作 + 回复在等 → 中途汇报。
   assert.equal(
     classifyTurnDelivery([{ name: 'read' }, { name: 'schedule_create' }], '已注册定时任务，等后台唤醒后再汇报'),
@@ -154,4 +166,42 @@ test('交付判定：只有「全只读/挂起 + 有挂起动作 + 回复在等�
     classifyTurnDelivery([{ name: 'write' }, { name: 'schedule_create' }], '改动已落盘，稍后复查'),
     'final',
   )
+})
+
+test('产物变更声明识别（防零写入谎报）', () => {
+  assert.equal(hasArtifactClaim('已写入 src/delivery.js 并提交'), true)
+  assert.equal(hasArtifactClaim('已修复该 bug'), true)
+  assert.equal(hasArtifactClaim('I modified the code and created the test.'), true)
+  assert.equal(hasArtifactClaim('尚未修复，未修改代码'), false)
+  assert.equal(hasArtifactClaim('没有提交，也没有安装'), false)
+  assert.equal(hasArtifactClaim('本次调用都在预期内'), false)
+})
+
+test('二审重武装判定（isExplicitArtifactMutation）：显式写产物为真，查证脚本与只读为假', () => {
+  // 显式写类工具 → 重武装。
+  assert.equal(isExplicitArtifactMutation('write', { file_path: 'a.js' }), true)
+  assert.equal(isExplicitArtifactMutation('edit', { file_path: 'a.js' }), true)
+  assert.equal(isExplicitArtifactMutation('schedule_edit', { id: '1' }), true)
+  // 只读与挂起类 → 不重武装。
+  assert.equal(isExplicitArtifactMutation('read', { file_path: 'a.js' }), false)
+  assert.equal(isExplicitArtifactMutation('grep', { pattern: 'foo' }), false)
+  assert.equal(isExplicitArtifactMutation('schedule_create', { title: 't' }), false)
+  // 真实会话 Turn 4 一审后的查日志命令（pwsh 变量/node -e/py -c 只读核查）→ 不重武装。
+  assert.equal(
+    isExplicitArtifactMutation('pwsh', { command: '$p="cordis.patch.yml"; $t=Get-Content $p -Raw; Write-Output $t' }),
+    false,
+  )
+  assert.equal(
+    isExplicitArtifactMutation('pwsh', { command: 'cd "C:\\app"; node --input-type=module -e "import { DEFAULTS } from \'./src/config.js\'; console.log(DEFAULTS)"' }),
+    false,
+  )
+  assert.equal(
+    isExplicitArtifactMutation('pwsh', { command: '$env:PYTHONIOENCODING="utf-8"; py -3.12 -c "import json, zstandard; print(1)"' }),
+    false,
+  )
+  // shell 里真正写了文件/提交/脚本落盘 → 重武装。
+  assert.equal(isExplicitArtifactMutation('pwsh', { command: 'Set-Content a.txt hi' }), true)
+  assert.equal(isExplicitArtifactMutation('pwsh', { command: 'git commit -m "fix"' }), true)
+  assert.equal(isExplicitArtifactMutation('pwsh', { command: 'py -3.12 -c "open(\'a.txt\', \'w\').write(\'x\')"' }), true)
+  assert.equal(isExplicitArtifactMutation('pwsh', { command: 'node -e "fs.writeFileSync(\'a.txt\', \'x\')"' }), true)
 })

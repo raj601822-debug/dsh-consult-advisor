@@ -22,12 +22,13 @@
  *
  * 防环
  * ----
- * 上游：「紧跟在这样一次 follow-up 之后的最终回复结束回合——顾问已经审过它之前的全部工作」，
- * 并且审阅只在「自上次审阅/上次用户消息以来至少做过一步」时才发生。本插件用两个
- * 独立闸门实现同一件事：
- * - `sinceReview > 0`：顾问看过之后没有新活 → 不再审（模型只是改写了回复）；
- * - 「同一轮最多审一次」：改写产生的新回复会让回合再次触发 turn-stopping，按轮号挡住。
- * 另有第三个闸门沿用上游语义：模型自己问过顾问（工具模式）时顾问已看过这批活，不再审。
+ * 本插件用四个独立闸门防自激循环，同时允许「一审后真改了代码/产物」时再兜底看一眼：
+ * - `sinceReview > 0`：顾问看过之后没有新工具调用 → 不再审（模型只是发了增量更正）；
+ * - `done > 0` 且 `mutationsSinceReview <= 0`：一审后若只做了只读查证（含无写标记的
+ *   查日志脚本）而未改动产物 → 不重武装二审，打断「审阅 → 查证据 → 再审」的乒乓；
+ * - 每轮上限 `finalReviewMaxPerTurn`（默认 2）：即使多次改产物也封顶，且二审附带
+ *   `REVIEW_NOTE_FOLLOWUP` 只审新增产物改动与未闭环硬伤；
+ * - `advisorSawAllWork`：模型自己问过顾问且此后没再干活 → 顾问已看过这批活，不再审。
  */
 
 import { randomUUID } from 'node:crypto'
@@ -39,7 +40,15 @@ import { requestConsent } from './consent.js'
 import { classifyTurnDelivery } from './delivery.js'
 import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { writeDiag } from './diag.js'
-import { buildReviewAdviceText, buildReviewSummary, parseReviewOutcome, REVIEW_NOTE_FINAL, REVIEW_NOTE_PROACTIVE } from './review.js'
+import {
+  buildReviewAdviceText,
+  buildReviewSummary,
+  parseReviewOutcome,
+  REVIEW_NOTE_ANSWER,
+  REVIEW_NOTE_FINAL,
+  REVIEW_NOTE_FOLLOWUP,
+  REVIEW_NOTE_PROACTIVE,
+} from './review.js'
 import { makePhaseSignal } from './runtime.js'
 
 /** 收尾审阅注入主模型时的消息来源标识（与主动巡检同一来源，客户端只认这一种）。 */
@@ -147,6 +156,16 @@ export function createFinalReviewHook(deps) {
     const work = runtime.reviewWorkState(agent.session)
     if (!work.hasWork) return
     if (work.sinceReview <= 0) return
+    // 二审重武装条件：一审之后若只是只读查证（没有显式产物变更），不再触发二审。
+    if (done > 0 && (work.mutationsSinceReview ?? 0) <= 0) {
+      void writeDiag('final-review:skipped-readonly-followup', {
+        sessionId,
+        turn,
+        done,
+        sinceReview: work.sinceReview,
+      })
+      return
+    }
     // 模型自己问过顾问且此后没再干活 → 顾问已经看过这批工作，不必再问。
     if (work.advisorSawAllWork) return
     // proactive 兜底只补「巡检没覆盖过」的那一批活：同一批工作不审两遍。
@@ -154,15 +173,15 @@ export function createFinalReviewHook(deps) {
       if ((runtime.proactiveReviewCountSinceUser?.(agent.session) ?? 0) > 0) return
     }
 
-    // 这一轮是「实质交付」还是「只读巡检 / 异步等待」？
+    // 这一轮是「实质交付」「纯只读回答」还是「中途汇报」？
     //
-    // `REVIEW_NOTE_FINAL` 逐字告诉顾问「此刻没有任何东西留到以后」。当这一轮
-    // 只是查了日志、注册了个定时任务、然后输出「进度更新，稍后复查」时，那条
-    // note 就是错的：顾问会把「稍后复查」当成「把没做完的事当成做完了」，要求
-    // 主模型改写回复（实机表现：每次 30–90 秒，并反复要求删掉「稍后复查」）。
+    // - `'interim'`（查了状态 + 挂了异步任务 + 回复在等）：默认跳过，或切 `'review'` 改用阶段巡检口径；
+    // - `'answer'`（全只读且未声称改动产物）：换用 `REVIEW_NOTE_ANSWER` 回答口径（不关闸，仍能抓谎报与事实冲突）；
+    // - `'final'`（有写操作 / 未知工具 / 声称改动产物）：走 `REVIEW_NOTE_FINAL` 产物交付口径。
+    // 若为同轮二审（`done > 0`），再追加 `REVIEW_NOTE_FOLLOWUP` 收紧为只审新增产物改动与未闭环硬伤。
     const summary = runtime.turnWorkSummary?.(agent.session)
     const delivery = classifyTurnDelivery(summary?.tools ?? [], summary?.reply ?? '')
-    let note = REVIEW_NOTE_FINAL
+    let note = delivery === 'answer' ? REVIEW_NOTE_ANSWER : REVIEW_NOTE_FINAL
     if (delivery === 'interim') {
       const interimMode = config.finalReviewInterimMode ?? 'skip'
       if (interimMode === 'skip') {
@@ -172,6 +191,9 @@ export function createFinalReviewHook(deps) {
       }
       // 照审，但换阶段口径：不拿「此刻没有东西留到以后」去审一个本来就留了东西的回合。
       note = REVIEW_NOTE_PROACTIVE
+    }
+    if (done > 0 && delivery !== 'interim') {
+      note = `${note}\n\n${REVIEW_NOTE_FOLLOWUP}`
     }
 
     const route = `${routeInfo.provider}/${routeInfo.model}`

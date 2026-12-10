@@ -6,7 +6,7 @@
 
 import { MainUsageFolder } from './main-usage.js'
 import { createSessionStuckTracker } from './stuck-detector.js'
-import { classifyToolCall } from './delivery.js'
+import { classifyToolCall, isExplicitArtifactMutation } from './delivery.js'
 
 /**
  * 阶段超时的标记错误。用它把"超时"和"被取消"区分开。
@@ -96,6 +96,9 @@ function newSessionState(now) {
     lastUserWork: 0,
     lastConsultWork: 0,
     lastReviewWork: 0,
+    // 显式产物变更计数（供收尾审阅二审重武装判定：纯只读查证不重触二审）。
+    artifactMutationTotal: 0,
+    lastReviewMutationTotal: 0,
     // 本轮工具调用的语义分布与清单（见 delivery.js）。
     turnKinds: { mutating: 0, readonly: 0, async: 0, unknown: 0 },
     turnTools: [],
@@ -217,11 +220,15 @@ export function createRuntime(options = {}) {
       } else if (event.type === 'tool/call') {
         // 其它工具调用 = 主模型真的干了活（读文件、跑命令、写产物）。
         current.workTotal += 1
+        const callArgs = event.data?.arguments ?? event.data?.args ?? event.data?.input
+        if (isExplicitArtifactMutation(event.data?.name, callArgs)) {
+          current.artifactMutationTotal += 1
+        }
         // 语义分类：本轮这一批工具是「只读巡检」「写产物」还是「挂到稍后」。
-        const kind = classifyToolCall(event.data?.name, event.data?.arguments ?? event.data?.args ?? event.data?.input)
+        const kind = classifyToolCall(event.data?.name, callArgs)
         if (kind in current.turnKinds) current.turnKinds[kind] += 1
         else current.turnKinds.unknown += 1
-        current.turnTools.push({ name: event.data?.name, args: event.data?.arguments ?? event.data?.args ?? event.data?.input })
+        current.turnTools.push({ name: event.data?.name, args: callArgs })
         if (current.turnTools.length > 200) current.turnTools.shift()
       } else if (event.type === 'user/message') {
         const kind = event.data?.source?.kind
@@ -375,25 +382,29 @@ export function createRuntime(options = {}) {
      */
     reviewWorkState(session) {
       const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
-      if (!current) return { hasWork: false, sinceReview: 0, advisorSawAllWork: false }
+      if (!current) return { hasWork: false, sinceReview: 0, mutationsSinceReview: 0, advisorSawAllWork: false }
       const work = current.workTotal ?? 0
       const consult = current.lastConsultWork ?? 0
+      const mutations = current.artifactMutationTotal ?? 0
       return {
         hasWork: work - (current.lastUserWork ?? 0) > 0,
         sinceReview: work - (current.lastReviewWork ?? 0),
+        // 自上次审阅以来是否有显式产物变更（二审重武装闸门）。
+        mutationsSinceReview: mutations - (current.lastReviewMutationTotal ?? 0),
         // 模型自己问过顾问，而且此后没再干新活 → 顾问已经看过这一批。
         advisorSawAllWork: consult > (current.lastUserWork ?? 0) && consult >= work,
       }
     },
 
     /**
-     * 记一次审阅尝试：把工作基线推到当前位置（此后没有新活就不再审）。
+     * 记一次审阅尝试：把工作与产物变更基线推到当前位置（此后没有新活就不再审）。
      * @param {object} session 会话对象。
      */
     noteReviewAttempted(session) {
       const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
       if (!current) return
       current.lastReviewWork = current.workTotal ?? 0
+      current.lastReviewMutationTotal = current.artifactMutationTotal ?? 0
     },
 
     /**

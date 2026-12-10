@@ -6,8 +6,11 @@ import { createRuntime } from '../src/runtime.js'
 import { buildAdvisorPolicy } from '../src/policy.js'
 import {
   ADVISOR_REVIEW_OPENING_TAG,
+  REVIEW_NOTE_ANSWER,
   REVIEW_NOTE_FINAL,
+  REVIEW_NOTE_FOLLOWUP,
   REVIEW_NOTE_PROACTIVE,
+  buildReviewAdviceText,
   isNoConcerns,
   parseReviewOutcome,
 } from '../src/review.js'
@@ -97,21 +100,35 @@ const assistantMessage = text => ({
   data: { message: { content: [{ type: 'text', text }] } },
 })
 
-test('审阅提示词族：与工具模式分开，静默优先 + NO_CONCERNS 结局，且两次审阅逐字相同', () => {
+test('审阅提示词族：与工具模式分开，静默优先 + 禁自指 + 无反证不删判断 + 增量更正', () => {
   const review = buildAdvisorPolicy('general', 'silent-review')
   assert.ok(review.includes('NO_CONCERNS'))
   assert.ok(review.includes('Reply with exactly NO_CONCERNS and nothing else'))
   assert.ok(/silence is the default/i.test(review), '审阅族默认沉默')
-  // 中途审阅与交付前审阅的 system prompt 必须逐字相同（provider 前缀缓存要靠它）。
+  assert.ok(/never cite the fact that this review is running/i.test(review), '严禁以审阅自身为证据')
+  assert.ok(/no optional feedback tier/i.test(review), '不设 optional 栏位，纯风格保持沉默')
+  assert.ok(/Do not ask the agent to delete a bounded judgment/i.test(review), '无明确反证不删有边界判断')
+  // 中途审阅、产物交付、纯回答与二审的 system prompt 必须逐字相同（provider 前缀缓存要靠它）。
   assert.equal(buildAdvisorPolicy('general', 'silent-review'), buildAdvisorPolicy('general', 'silent-review'))
   // 工具模式仍是三段式散文（与上游一致：审阅与工具询问是两套提示词）。
   const tool = buildAdvisorPolicy('general', 'review')
   assert.ok(tool.includes('Requirements'))
   assert.ok(!tool.includes('NO_CONCERNS'))
-  // 两阶段的说明放在转录之后，且彼此不同。
+  // 四种阶段说明彼此区分且各守边界。
   assert.notEqual(REVIEW_NOTE_PROACTIVE, REVIEW_NOTE_FINAL)
+  assert.notEqual(REVIEW_NOTE_ANSWER, REVIEW_NOTE_FINAL)
   assert.ok(REVIEW_NOTE_PROACTIVE.includes('unfinished'))
   assert.ok(REVIEW_NOTE_FINAL.includes('before the final delivery'))
+  assert.ok(/latest human message for this turn/i.test(REVIEW_NOTE_FINAL), '交付口径优先回指本轮最新人工消息')
+  assert.ok(/answer-only turn/i.test(REVIEW_NOTE_ANSWER), '回答口径标明纯只读查询')
+  assert.ok(/latest human message for this turn/i.test(REVIEW_NOTE_ANSWER), '回答口径同样锚定本轮最新人工消息')
+  assert.ok(/Follow-up review constraint/i.test(REVIEW_NOTE_FOLLOWUP), '二审口径只审新增产物改动与未闭环硬伤')
+  // 首轮起禁全文重写、禁答辩体、只面向用户发简短增量更正。
+  const injected = buildReviewAdviceText({ advice: 'Check X', final: true })
+  assert.ok(/do NOT rewrite your entire answer/i.test(injected))
+  assert.ok(/do NOT address the advisor/i.test(injected))
+  assert.ok(/incremental correction or supplement/i.test(injected))
+  assert.ok(/quarter of the message/i.test(injected))
 })
 
 test('审阅结局解析：NO_CONCERNS 归为静默，其余归为建议', () => {
@@ -129,14 +146,14 @@ test('审阅结局解析：NO_CONCERNS 归为静默，其余归为建议', () =>
   assert.equal(parseReviewOutcome('').ok, false)
 })
 
-test('交付前审阅：模型干了活且顾问有新发现时，建议被交回主模型', async () => {
+test('交付前审阅：模型干了活（写产物）且顾问有新发现时，建议被交回主模型', async () => {
   const ctx = makeCtx('Check the sign handling in src/a.js')
   const runtime = createRuntime()
   const session = { id: 's-final', header: { delegationDepth: 0, isSeeded: false } }
   const agent = makeAgent(session)
 
   runtime.recordSessionEvent(session, userMessage('Fix the parser'), 100)
-  runtime.recordSessionEvent(session, toolCall('read'), 100)
+  runtime.recordSessionEvent(session, toolCall('write'), 100)
   runtime.recordSessionEvent(session, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } }, 100)
 
   const hook = createFinalReviewHook({
@@ -151,6 +168,7 @@ test('交付前审阅：模型干了活且顾问有新发现时，建议被交�
   assert.equal(ctx.calls.length, 2, '应发起一次顾问请求')
   assert.equal(ctx.calls[1].request.system, buildAdvisorPolicy('general', 'silent-review'))
   assert.ok(ctx.calls[1].request.messages[0].content[0].text.includes(REVIEW_NOTE_FINAL))
+  assert.ok(!ctx.calls[1].request.messages[0].content[0].text.includes(REVIEW_NOTE_FOLLOWUP), '首审不应附带二审边界说明')
   assert.equal(agent.injected.length, 1, '建议应作为一条 next-step 消息交回主模型')
   assert.equal(agent.injected[0].role, 'user')
   assert.ok(agent.injected[0].content[0].text.startsWith(ADVISOR_REVIEW_OPENING_TAG))
@@ -256,14 +274,71 @@ test('交付前审阅：防环——改写回复后同一轮不再审，且每�
   await hook({ agent, turn: 1, signal: new AbortController().signal })
   assert.equal(ctx.calls.length, 2, '同一批工作不应重复审')
 
-  // 模型又干了新活 → 允许再审一次，但仍受每轮上限约束。
+  // 模型又改了产物（显式写操作）→ 允许再审一次并附带二审边界说明，仍受每轮上限约束。
   runtime.recordSessionEvent(session, toolCall('write'), 100)
   await hook({ agent, turn: 1, signal: new AbortController().signal })
-  assert.equal(ctx.calls.length, 4, '有新活时应再审一次')
+  assert.equal(ctx.calls.length, 4, '有显式产物改动时应再审一次')
+  assert.ok(ctx.calls[3].request.messages[0].content[0].text.includes(REVIEW_NOTE_FOLLOWUP), '二审应附带新增改动聚焦边界')
 
   runtime.recordSessionEvent(session, toolCall('write'), 100)
   await hook({ agent, turn: 1, signal: new AbortController().signal })
   assert.equal(ctx.calls.length, 4, '同一轮超过上限后不再审')
+})
+
+test('交付前审阅：一审后若仅做只读查证（含无写标记的 pwsh/py/node 读日志），不重武装二审', async () => {
+  const ctx = makeCtx('Narrow your claim to observed evidence')
+  const runtime = createRuntime()
+  const session = { id: 's-readonly-followup', header: { delegationDepth: 0, isSeeded: false } }
+  const agent = makeAgent(session)
+
+  runtime.recordSessionEvent(session, userMessage('本次的 advisor 调用是否在预期内？'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('read', '{"path":"session.log"}'), 100)
+  runtime.recordSessionEvent(session, assistantMessage('都在预期内。'), 100)
+
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => CONFIG,
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+
+  await hook({ agent, turn: 4, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 2, '首审正常触发')
+  assert.ok(ctx.calls[1].request.messages[0].content[0].text.includes(REVIEW_NOTE_ANSWER), '纯只读问答首审走回答口径')
+
+  // 复现真实会话 Turn 4：主模型回应一审时只做了 grep 与无写标记的 pwsh / py -c / node -e 查证。
+  runtime.recordSessionEvent(session, toolCallWith('grep', '{"pattern":"writeDiag"}'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('pwsh', '{"command":"$p=\\"cordis.patch.yml\\"; $t=Get-Content $p -Raw; Write-Output $t"}'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('pwsh', '{"command":"py -3.12 -c \\"import json, zstandard; print(1)\\""}'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('pwsh', '{"command":"node --input-type=module -e \\"console.log(1)\\""}'), 100)
+  runtime.recordSessionEvent(session, assistantMessage('更正：已按日志核实，前 3 轮记录与上限相符。'), 100)
+
+  await hook({ agent, turn: 4, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 2, '一审后仅有查证无产物写入时，不得重触二审')
+})
+
+test('交付前审阅：零写入却声称已修改文件时，不走回答口径而升格为产物交付严审（防谎报）', async () => {
+  const ctx = makeCtx('You did not actually modify src/a.js')
+  const runtime = createRuntime()
+  const session = { id: 's-false-claim', header: { delegationDepth: 0, isSeeded: false } }
+  const agent = makeAgent(session)
+
+  runtime.recordSessionEvent(session, userMessage('修一下 src/a.js'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('read', '{"path":"src/a.js"}'), 100)
+  runtime.recordSessionEvent(session, assistantMessage('已修改 src/a.js 并修复了该问题。'), 100)
+
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => CONFIG,
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+
+  await hook({ agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 2)
+  const sent = ctx.calls[1].request.messages[0].content[0].text
+  assert.ok(sent.includes(REVIEW_NOTE_FINAL), '零写入谎报修改应按产物交付口径严审')
+  assert.ok(!sent.includes(REVIEW_NOTE_ANSWER))
 })
 
 test('交付前审阅：顾问调用失败时 fail-open，回合照常关闭', async () => {
@@ -430,7 +505,7 @@ test('proactive 早停兜底：回合没走到巡检步数就收尾时补一次�
 
   await hook({ agent, turn: 1, signal: new AbortController().signal })
   assert.equal(ctx.calls.length, 2, '早停回合应补一次收尾审阅')
-  assert.ok(ctx.calls[1].request.messages[0].content[0].text.includes(REVIEW_NOTE_FINAL))
+  assert.ok(ctx.calls[1].request.messages[0].content[0].text.includes(REVIEW_NOTE_ANSWER), '纯只读审计回合走回答口径')
 })
 
 test('proactive 早停兜底：巡检已覆盖过这一轮时不重复审', async () => {

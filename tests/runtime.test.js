@@ -111,3 +111,30 @@ test('主动巡检计数区分「总会话」与「自上次人工输入以来�
   assert.equal(runtime.proactiveReviewCountOf(session), 1, '总会话计数不清零')
   assert.equal(runtime.proactiveReviewCountSinceUser(session), 0, '人工输入后重新计数')
 })
+
+test('reviewWorkState 区分全部工具工作量与显式产物变更工作量，并在 noteReviewAttempted 后同步推进基线', () => {
+  const runtime = createRuntime()
+  const session = { id: 's-mutations' }
+  runtime.recordSessionEvent(session, { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: '查一下配置' }], source: { kind: 'user' } } }, 100)
+  runtime.recordSessionEvent(session, { seq: 2, type: 'tool/call', data: { name: 'read', callId: 'c1', arguments: '{}' } }, 100)
+  let state = runtime.reviewWorkState(session)
+  assert.equal(state.hasWork, true)
+  assert.equal(state.sinceReview, 1)
+  assert.equal(state.mutationsSinceReview, 0)
+
+  runtime.noteReviewAttempted(session)
+  // 一审后做纯查证（含无写标记的 pwsh 脚本）→ sinceReview 增长但 mutationsSinceReview 保持 0。
+  runtime.recordSessionEvent(session, { seq: 3, type: 'tool/call', data: { name: 'grep', callId: 'c2', arguments: '{}' } }, 100)
+  runtime.recordSessionEvent(session, { seq: 4, type: 'tool/call', data: { name: 'pwsh', callId: 'c3', arguments: '{"command":"py -3.12 -c \\"print(1)\\""}' } }, 100)
+  state = runtime.reviewWorkState(session)
+  assert.equal(state.sinceReview, 2)
+  assert.equal(state.mutationsSinceReview, 0)
+
+  // 显式写入 → mutationsSinceReview 增长，重武装二审。
+  runtime.recordSessionEvent(session, { seq: 5, type: 'tool/call', data: { name: 'edit', callId: 'c4', arguments: '{"file_path":"a.js"}' } }, 100)
+  state = runtime.reviewWorkState(session)
+  assert.equal(state.mutationsSinceReview, 1)
+
+  runtime.noteReviewAttempted(session)
+  assert.equal(runtime.reviewWorkState(session).mutationsSinceReview, 0)
+})

@@ -62,7 +62,8 @@
 | `src/outbound.js` | `tool.js` 与 `proactive.js` 共享的快照读取、脱敏/凭据拦截、裁剪与渲染管线 |
 | `src/policy.js` | 三档策略系统提示（`minimax` / `breakthrough` / `proactive`）+ 审阅专用提示词族（`silent-review`）、安全侧重与字数软约束 |
 | `src/proactive.js` | `agent/pre-step` 定时巡检引擎与 `plugin:consult-advisor` notice 构造 |
-| `src/review.js` | 审阅专用提示词族的两段阶段说明、`NO_CONCERNS` 结局解析、`<advisor-review>` 标签与建议文本构造 |
+| `src/delivery.js` | 工具语义分类（写类 / 只读 / 挂起 / 未知）、三类交付判定（`final` / `answer` / `interim`）、防零写入谎报与二审显式产物变更判定 |
+| `src/review.js` | 审阅专用提示词族的阶段说明（巡检 / 产物交付 / 纯只读回答 / 二审聚焦）、`NO_CONCERNS` 结局解析、`<advisor-review>` 标签与首轮增量更正指令 |
 | `src/final-review.js` | `agent/turn-stopping` 交付前收尾审阅引擎（上游 `createFinalReviewHook` 的 DSH 落点）与防环守卫 |
 | `src/probe.js` | 连通性探活、`POST /plugins/consult-advisor/test` 与只读 `GET /plugins/consult-advisor/stats`（含来源/CSRF 校验） |
 | `src/advisor-protocol.js` | 散文建议解析（单外层围栏剥离、O(1) 字节截断、中英文 verdict 归类） |
@@ -101,7 +102,7 @@
 
 ## 验证状态
 
-- **离线验证**：`npm test`（260/260）与 `npm run check` 全绿，覆盖三档策略、交付前收尾审阅（有建议交回 / `NO_CONCERNS` 静默 / 无工作不审 / 防环上限）、审阅专用提示词族与 `<advisor-review>` 标签、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、全局/会话统计、UI 交互、`client.js` 构建同步，以及 dsh-go 原生工具卡、状态条、模型选择面板与 union 选择器字段。
+- **离线验证**：`npm test`（267/267）与 `npm run check` 全绿，覆盖三档策略、交付前收尾审阅（有建议交回 / `NO_CONCERNS` 静默 / 无工作不审 / 防环上限 / 只读查证不重触二审 / `final`·`answer`·`interim` 三口径分流）、审阅专用提示词族与 `<advisor-review>` 标签、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、全局/会话统计、UI 交互、`client.js` 构建同步，以及 dsh-go 原生工具卡、状态条、模型选择面板与 union 选择器字段。
 - **真机实机验收（2026-12-07 已通过）**：详见 [evaluation/V3-VALIDATION.md](../evaluation/V3-VALIDATION.md)——完成 `DeepSeek Harness.exe` 零 schema 拒绝载入自检，以及真人终端逐包确认下的 `antigravity/gemini-4-hydrogen-medium` 单次派发（`attempts=1`）、零原生工具（`toolSteps=0`）与金丝雀防泄密（`canaryHeld=true`）实测。
 - **交付前收尾审阅实机验收（2026-12-09 已通过）**：详见 [evaluation/FINAL-REVIEW-VALIDATION.md](../evaluation/FINAL-REVIEW-VALIDATION.md)——`agent/turn-stopping` 在真实宿主上确实触发、审阅请求确实发出（`antigravity/gemini-4-neon`，69.4s）、结局正确归类为 `advice`、`<advisor-review>` 消息进入会话、**主模型确实改写了回复**（3 条 assistant 消息）、同一轮只审一次（`finalReviewStarts=1`）、零 schema 错误。顾问判准实机命中用户原话的两条约束，并命中「文件内容冒充用户要求」这一条件。
   - 已知边界：DSH 的 `turn-stopping` 在回复落库之后才触发，用户会先看到初答、再看到同轮的改写回复。
@@ -112,3 +113,7 @@
   - **实质交付 vs 中途汇报**：新增 `src/delivery.js` 做工具语义分类（写类 / 只读 / 挂起到稍后 / 未知）。只有「全部只读或挂起 + 存在挂起动作 + 收尾回复在等」这一组高置信条件才判为中途汇报；默认跳过该轮收尾审阅（`finalReviewInterimMode: 'skip'`），可切 `'review'` 改用阶段巡检口径。跳过不消耗审阅配额、不写审阅基线。
   - **双锚点裁剪**：`trimConversation()` 改为保留「首条人工指令 + 最近一条人工指令」，预算先给锚点预留再装尾部，降级顺序为「保最新指令 > 保原始任务」。
   - **proactive 早停兜底**：`finalReviewProactiveFallback`（默认开）在定时巡检模式下于回合收尾补一次审阅，条件是本轮巡检未覆盖过（`proactiveReviewsSinceUser === 0`）。
+- **收尾审阅防漂移与二审重武装修正（2026-12-10 已落地，267/267 单测绿）**：
+  - **三类交付分口径**：`classifyTurnDelivery()` 扩为 `final` / `answer` / `interim`；全只读且未声称改动产物的回合走 `REVIEW_NOTE_ANSWER`（换口径不关闸），零写入却声称改动/修复产物仍升格 `final` 防谎报。
+  - **二审显式产物变更重武装**：保持 `finalReviewMaxPerTurn: 2`，但一审之后仅当发生显式产物变更（`isExplicitArtifactMutation`：`write`/`edit` 或含明确写/脚本落盘标记的 shell 命令）才允许重触二审，并附带 `REVIEW_NOTE_FOLLOWUP` 只审新增改动与未闭环硬伤；一审后的只读查证与无写标记查日志脚本不再重触二审。
+  - **防漂移与增量更正纪律**：`REVIEW_POLICY`（保持单段固定文本以保前缀缓存）补入禁自指、无明确反证不删有边界判断、事实断言错误必报但纯风格静默（不设 `optional` 栏位）；`REVIEW_NOTE_FINAL` / `REVIEW_NOTE_ANSWER` 优先回指本轮最新人工消息；`FINAL_REVIEW_PREAMBLE` 从首轮起禁全文重写与答辩体，改为面向用户的简短增量更正且限制证据边界篇幅不淹没主答案。

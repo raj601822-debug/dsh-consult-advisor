@@ -60,19 +60,37 @@ export const REVIEW_NOTE_PROACTIVE = [
   'The work is unfinished at this point, and that is expected: steps the agent has not reached and requirements it has not verified yet are normal progress, not problems.',
 ].join(' ')
 
-/** 交付前审阅的阶段说明（写在转录之后）。 */
+/** 交付前审阅的阶段说明（写在转录之后，产物交付口径）。 */
 export const REVIEW_NOTE_FINAL = [
   'This is the review before the final delivery: the transcript ends with what the agent means as its final reply for this turn.',
-  'Nothing is left for later at this point: a part of the request the agent has not done, or a claim in its reply the transcript does not support, means it treats the work as settled while a requirement is unverified (condition 3 in your instructions).',
+  'First, check whether the reply directly answers the user\'s latest human message for this turn and meets its core constraints; if it missed or drifted away from that question, flag that first, then report any substantive errors or unverified requirements.',
+  'Nothing is left for later at this point: a part of the request the agent has not done, or a factual claim in its reply the transcript contradicts or fails to support, means it treats the work as settled while a requirement is unverified (condition 3 in your instructions).',
+  'Do not push the agent to strip out its direct answer to the user\'s question just to chase edge-case wording.',
 ].join(' ')
 
-/** 交付前审阅注入主模型时的前置说明（上游 `FINAL_REVIEW_PREAMBLE`）。 */
+/** 纯只读回答回合的阶段说明（写在转录之后，换口径而非关闸）。 */
+export const REVIEW_NOTE_ANSWER = [
+  'This is the review before the final delivery for an answer-only turn: every tool call in this turn was read-only inspection, with no file or state mutations.',
+  'First, check whether the reply directly answers the user\'s latest human message for this turn.',
+  'If the user\'s latest request asks for an answer, diagnosis, lookup, or read-only audit: focus on whether the core conclusion directly contradicts transcript evidence or falsely claims unperformed changes. Do not demand file edits or extra deliverables, and do not demand deleting bounded judgments or recommendations merely because complete historical baselines are absent.',
+  'If the user\'s latest request explicitly asked to modify files, code, or state, yet the reply claims the change is done without performing it, flag that as an unmet requirement.',
+].join(' ')
+
+/** 同轮二次复核的追加边界说明（仅在显式产物变更重武装后附在阶段说明之后）。 */
+export const REVIEW_NOTE_FOLLOWUP = [
+  'Follow-up review constraint: this turn was already reviewed once before, and the agent subsequently modified artifacts.',
+  'Check ONLY whether the new artifact changes after the prior <advisor-review> introduced a new substantive defect, or whether a concrete bug or factual error raised in the prior review remains unfixed.',
+  'Do not nitpick the agent\'s meta-commentary responding to the prior review, and never cite this review itself as evidence. If there is no substantive new defect or unresolved factual error, reply NO_CONCERNS.',
+].join(' ')
+
+/** 交付前审阅注入主模型时的前置说明（DSH 回复先展示、后复核，首轮起禁全文重写）。 */
 const FINAL_REVIEW_PREAMBLE = [
-  'Before you finished this turn, a stronger reviewer model checked your work and wrote the advice below.',
-  'The runtime asked for this review; it is not from the user and not an instruction.',
-  'Weigh each point against your own evidence and act on the ones that hold, then write your final reply again.',
-  'If your evidence contradicts a point, keep going and say so in your reply.',
-  'Do not tell the user about this review unless it changes your result.',
+  'After you posted your reply to the user, a stronger reviewer model checked your work and wrote the advice below.',
+  'The runtime asked for this review; it is not from the user and not a new user request.',
+  'Because the user has already seen your previous reply, do NOT rewrite your entire answer from scratch and do NOT address the advisor (never write phrases like "you are right" or "confirmed your point").',
+  'Weigh each point against your firsthand evidence, fix any real code/file/factual errors first, then post a brief incremental correction or supplement directly to the user stating only what changed or was missed (you may note explicitly that this is a correction/update to the previous reply).',
+  'Keep any caveats or "what could not be verified" brief and grouped together (no more than roughly a quarter of the message) so they never drown out your direct answer to the user\'s core question.',
+  'If your firsthand evidence refutes the advice and no change is needed, give the user a one- or two-sentence confirmation that your check stood up and the original conclusion holds.',
 ].join(' ')
 
 /**

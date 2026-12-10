@@ -121,10 +121,16 @@ const ASYNC_TOOLS = new Set([
 const SHELL_TOOLS = new Set(['bash', 'pwsh', 'shell', 'run_command', 'terminal', 'ops_bash'])
 
 /** 只读命令动词（出现在命令开头时视为只读）。 */
-const READONLY_SHELL_VERBS = /^(?:get-content|get-item|get-childitem|get-process|get-service|get-date|get-location|get-childitem|select-string|measure-object|test-path|resolve-path|compare-object|cat|ls|dir|head|tail|wc|grep|find|stat|type|more|where|which|tasklist|echo|write-output|select-object|sort-object|format-table|out-string|print)\b/i
+const READONLY_SHELL_VERBS = /^(?:get-content|get-item|get-childitem|get-process|get-service|get-date|get-location|select-string|measure-object|test-path|resolve-path|compare-object|cat|ls|dir|head|tail|wc|grep|rg|find|stat|type|more|where|which|tasklist|echo|write-output|select-object|sort-object|format-table|out-string|print|git\s+(?:status|diff|log|show|branch))\b/i
 
 /** 写命令标记：出现即视为有副作用。 */
 const MUTATION_SHELL_MARKERS = /(?:remove-item|set-content|add-content|out-file|new-item|move-item|copy-item|rename-item|start-process|stop-process|invoke-webrequest|invoke-restmethod|register-scheduledtask|unregister-scheduledtask|taskkill|tee|npm\s+(?:install|uninstall|publish|run\s+build)|pnpm\s+(?:install|publish|add|remove)|yarn\s+add|pip\s+install|git\s+(?:commit|push|checkout|reset|clean|merge|rebase)|cargo\s+build|mvn\s+package|gradle\s+build|docker\s+(?:run|build|rm|rmi))|(?<![&])>\s*(?!&)/i
+
+/** 脚本内联写操作标记（供二审重武装识别 `py -c` / `node -e` 里真正的产物写入）。 */
+const SCRIPT_MUTATION_MARKERS = /(?:write_text|write_bytes|writeFileSync|writeFile|appendFileSync|appendFile|fs\.(?:rm|rmSync|unlink|unlinkSync|rename|renameSync|mkdir|mkdirSync|cp|cpSync|copyFile|copyFileSync)|os\.(?:remove|unlink|rename|replace|makedirs)|shutil\.(?:copy|copy2|copytree|move|rmtree)|Path\([^)]*\)\.(?:unlink|rename|replace)|open\([^)]*,\s*['"][wax+])/i
+
+/** 回复中声称已产生实质改动/交付产物的措辞（防零写入谎报）。 */
+const ARTIFACT_CLAIM_RE = /(?<!(?:未|没|没有|并未|尚未|不曾|无需|不用|不作|不做|no\s|not\s|didn't\s|haven't\s|never\s))(?:已(?:经)?(?:修改|改写|写入|创建|新建|删除|移除|修复|更新(?:了)?(?:文件|代码|配置|文档|记录)|安装|提交|落盘|推送|升级|保存|补齐|合并)|(?:wrote|written|created|modified|edited|updated|deleted|removed|patched|committed|installed|pushed)\s+(?:the\s+)?(?:file|files|code|config|doc|docs|test|tests|patch|package|commit))/iu
 
 /** 等待类措辞：收尾回复里出现，说明这一轮在等某个还没到的东西。 */
 const PENDING_MARKERS = [
@@ -222,11 +228,49 @@ export function isPendingReport(text) {
 }
 
 /**
- * 判定这一轮是「最终交付」还是「中途汇报」。
+ * 判断一次工具调用是否构成「显式产物变更」（专供收尾审阅二审重武装使用）。
+ *
+ * 与首次审阅的保守口径（`classifyToolCall`）刻意分层：
+ * - 首次审阅宁可多审不漏审，任意未知 shell 命令都归为 `mutating`；
+ * - 二审重武装要求确实发生了产物写入（显式写类工具，或含明确写/脚本落盘标记的
+ *   shell 命令），从而把一审后的纯只读查证（`read`/`grep`、无写标记的 `pwsh` /
+ *   `py -c` / `node -e` 读日志）挡在二审之外，打断「审阅 → 查证据 → 再审」的循环。
+ * @param {unknown} name 工具名。
+ * @param {unknown} [args] 工具调用参数。
+ * @returns {boolean} 是否为显式产物变更。
+ */
+export function isExplicitArtifactMutation(name, args) {
+  const key = typeof name === 'string' ? name.trim().toLowerCase() : ''
+  if (key === '') return false
+  if (MUTATING_TOOLS.has(key)) return true
+  if (READONLY_TOOLS.has(key) || ASYNC_TOOLS.has(key)) return false
+  if (SHELL_TOOLS.has(key)) {
+    const command = extractCommandText(args).trim()
+    if (command === '') return false
+    return MUTATION_SHELL_MARKERS.test(command) || SCRIPT_MUTATION_MARKERS.test(command)
+  }
+  return false
+}
+
+/**
+ * 判断一段回复是否声称自己修改、创建、提交或安装了产物（防零写入谎报）。
+ * @param {unknown} text 回复正文。
+ * @returns {boolean} 是否包含产物变更声明。
+ */
+export function hasArtifactClaim(text) {
+  if (typeof text !== 'string' || text.trim() === '') return false
+  return ARTIFACT_CLAIM_RE.test(text)
+}
+
+/**
+ * 判定这一轮的交付类型：
+ * - `'final'`：实质产物交付（有写操作、未知工具、非等待的挂起动作，或零写入却声称改了产物）；
+ * - `'interim'`：中途汇报（无写、无未知、有挂起动作且回复明确在等待）；
+ * - `'answer'`：纯只读回答（全部只读且回复未声称改动产物，收尾审阅换用回答口径而非关闸）。
  *
  * @param {readonly {name?: string, args?: unknown}[]} calls 这一轮的工具调用。
  * @param {unknown} reply 这一轮的收尾回复正文。
- * @returns {'final'|'interim'} 判定结果。
+ * @returns {'final'|'interim'|'answer'} 判定结果。
  */
 export function classifyTurnDelivery(calls, reply) {
   const list = Array.isArray(calls) ? calls : []
@@ -234,7 +278,7 @@ export function classifyTurnDelivery(calls, reply) {
   const summary = classifyToolCalls(list)
   if (summary.mutating > 0) return 'final'
   if (summary.unknown > 0) return 'final'
-  if (summary.async === 0) return 'final'
-  if (!isPendingReport(reply)) return 'final'
-  return 'interim'
+  if (summary.async > 0) return isPendingReport(reply) ? 'interim' : 'final'
+  if (hasArtifactClaim(reply)) return 'final'
+  return 'answer'
 }

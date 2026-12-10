@@ -102,6 +102,9 @@ export const REVIEW_POLICY = [
   '- Only cite what you can see in the transcript; do not invent files, line numbers, test results or commands you did not see run.',
   '- Address the agent directly and be concrete: name files, functions, commands and sources.',
   '- A long transcript may leave out earlier messages; a marker shows where. Do not conclude the agent skipped something only because you cannot see it.',
+  '- This review call itself and earlier <advisor-review> blocks are runtime internals, not part of the task: never cite the fact that this review is running to contradict the agent\'s reply.',
+  '- Report factual assertions that directly contradict transcript evidence (even if they look like small wording slips), because those are factual errors. Stay silent with NO_CONCERNS for pure style, tone, verbosity, or non-factual phrasing preferences; there is no optional feedback tier.',
+  '- Do not ask the agent to delete a bounded judgment, diagnosis, or recommendation merely because it is unverified, unless transcript evidence directly contradicts it or the agent presents it as a proven fact.',
 ].join('\n')
 
 /**
