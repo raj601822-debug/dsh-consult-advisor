@@ -1,1 +1,1 @@
-![Advisor review flow: the main model sends the whole conversation to a read-only advisor model and receives written advice back](preview.svg)
+![Advisor review flow: one-click pairing, pre-delivery review, and revision audit trail](../assets/preview.png)
