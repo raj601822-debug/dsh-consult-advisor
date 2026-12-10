@@ -63,6 +63,10 @@ export function renderConversation(trim, phase, note = '', options = {}) {
       lines.push(`### User\n${message.content}`)
     } else if (message.role === 'assistant') {
       lines.push(`### Assistant\n${message.content}`)
+    } else if (message.role === 'notice') {
+      // 运行时事件（定时唤醒、Webhook、团队消息…）：明确标出它不是用户的话，
+      // 免得顾问把「调度器叫醒的」当成用户的新要求。
+      lines.push(`### Runtime notice (${message.name ?? 'runtime'})\n${message.content}`)
     } else {
       const header = `### Tool result (${message.name ?? 'tool'}${message.isError === true ? ', failed' : ''})`
       const parts = [header]

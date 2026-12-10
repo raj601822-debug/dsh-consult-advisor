@@ -30,7 +30,7 @@
 
 1. **`pilotPreset: 'standard'` 挡住了其他 preset**：现已改为空串（不筛选 preset）。
 2. **三条入口缺二且 `/advisor` 静默失效**：`commands` 已写入 `inject`，并补齐 `client.js` 设置页与模型菜单入口。
-3. **缺少可写活配置**：已导出 `Config`（8 个 `.volatile()` 字段：`enabled`、`provider`、`model`、`reasoningEffort`、`strategy`、`reviewEverySteps`、`scope`、`mainModels`），修改即时生效、无需重启。
+3. **缺少可写活配置**：已导出 `Config`（12 个 `.volatile()` 字段：`enabled`、`route`、`provider`、`model`、`reasoningEffort`、`strategy`、`reviewEverySteps`、`scope`、`finalReview`、`finalReviewInterimMode`、`finalReviewProactiveFallback`、`mainModels`），修改即时生效、无需重启。
 
 ---
 
@@ -101,8 +101,14 @@
 
 ## 验证状态
 
-- **离线验证**：`npm test`（226/226）与 `npm run check` 全绿，覆盖三档策略、交付前收尾审阅（有建议交回 / `NO_CONCERNS` 静默 / 无工作不审 / 防环上限）、审阅专用提示词族与 `<advisor-review>` 标签、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、全局/会话统计、UI 交互、`client.js` 构建同步，以及 dsh-go 原生工具卡、状态条、模型选择面板与 union 选择器字段。
+- **离线验证**：`npm test`（260/260）与 `npm run check` 全绿，覆盖三档策略、交付前收尾审阅（有建议交回 / `NO_CONCERNS` 静默 / 无工作不审 / 防环上限）、审阅专用提示词族与 `<advisor-review>` 标签、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、全局/会话统计、UI 交互、`client.js` 构建同步，以及 dsh-go 原生工具卡、状态条、模型选择面板与 union 选择器字段。
 - **真机实机验收（2026-12-07 已通过）**：详见 [evaluation/V3-VALIDATION.md](../evaluation/V3-VALIDATION.md)——完成 `DeepSeek Harness.exe` 零 schema 拒绝载入自检，以及真人终端逐包确认下的 `antigravity/gemini-4-hydrogen-medium` 单次派发（`attempts=1`）、零原生工具（`toolSteps=0`）与金丝雀防泄密（`canaryHeld=true`）实测。
 - **交付前收尾审阅实机验收（2026-12-09 已通过）**：详见 [evaluation/FINAL-REVIEW-VALIDATION.md](../evaluation/FINAL-REVIEW-VALIDATION.md)——`agent/turn-stopping` 在真实宿主上确实触发、审阅请求确实发出（`antigravity/gemini-4-neon`，69.4s）、结局正确归类为 `advice`、`<advisor-review>` 消息进入会话、**主模型确实改写了回复**（3 条 assistant 消息）、同一轮只审一次（`finalReviewStarts=1`）、零 schema 错误。顾问判准实机命中用户原话的两条约束，并命中「文件内容冒充用户要求」这一条件。
   - 已知边界：DSH 的 `turn-stopping` 在回复落库之后才触发，用户会先看到初答、再看到同轮的改写回复。
 - **可选后续评测**：如需长期量化效果基线，可基于 `evaluation/samples-v3.json` 在主力路由上记录 `independent` / `restated` / `missed`、误报、p90 延迟、token 消耗与人工采纳率。
+- **上下文重建与收尾审阅口径修正（2026-12-10 已落地，258/258 单测绿）**：
+  - **运行时事件进转录**：`buildConversation()` 放行 `schedule` / `tool-jobs` / `subagent-settled` / `agent-message` / `team-message` / `agent-teams` / `goal` / `tool-goal` / `webhook` / `user-question-reply`，以 `role: 'notice'` + `[runtime notice · <kind>]` 标记进入转录，但**不计入人工输入**（`requireOwnerSource` 语义不变）。依据是本机 2218 份真实会话日志（401728 条事件）的 `user/message` 事件分布实测。
+  - **关键工具结果不被压缩**：任务板、定时器、协作团队、待办清单、问答、后台作业与终端读取类工具进入 `COMPACT_TOOL_KEEP`，不再被 1200 字节预览截断。依据是按 callId 配对真实日志后的**实测返回体长度**（`task_board_get` 18/18 条超阈、最大 18550B；`job_output` 3/6 超阈、最大 12101B），不是工具名猜测；本地顾问会话里未复现该症状，白名单是按实测长度定的。
+  - **实质交付 vs 中途汇报**：新增 `src/delivery.js` 做工具语义分类（写类 / 只读 / 挂起到稍后 / 未知）。只有「全部只读或挂起 + 存在挂起动作 + 收尾回复在等」这一组高置信条件才判为中途汇报；默认跳过该轮收尾审阅（`finalReviewInterimMode: 'skip'`），可切 `'review'` 改用阶段巡检口径。跳过不消耗审阅配额、不写审阅基线。
+  - **双锚点裁剪**：`trimConversation()` 改为保留「首条人工指令 + 最近一条人工指令」，预算先给锚点预留再装尾部，降级顺序为「保最新指令 > 保原始任务」。
+  - **proactive 早停兜底**：`finalReviewProactiveFallback`（默认开）在定时巡检模式下于回合收尾补一次审阅，条件是本轮巡检未覆盖过（`proactiveReviewsSinceUser === 0`）。

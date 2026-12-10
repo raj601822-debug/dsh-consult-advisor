@@ -85,6 +85,18 @@ const userMessage = text => ({
 /** 造一次普通工具调用事件（= 主模型干了活）。 */
 const toolCall = name => ({ type: 'tool/call', data: { name, callId: `c-${name}` } })
 
+/** 造一次带参数的工具调用事件。 */
+const toolCallWith = (name, args) => ({
+  type: 'tool/call',
+  data: { name, callId: `c-${name}-${Math.random().toString(16).slice(2)}`, arguments: args },
+})
+
+/** 造一条助手正文事件。 */
+const assistantMessage = text => ({
+  type: 'assistant/message',
+  data: { message: { content: [{ type: 'text', text }] } },
+})
+
 test('审阅提示词族：与工具模式分开，静默优先 + NO_CONCERNS 结局，且两次审阅逐字相同', () => {
   const review = buildAdvisorPolicy('general', 'silent-review')
   assert.ok(review.includes('NO_CONCERNS'))
@@ -305,4 +317,171 @@ test('会话重建：<advisor-review> 建议与普通巡检 notice 分开命名�
   assert.equal(conv.messages.length, 2)
   assert.equal(conv.messages[1].name, 'advisor_review')
   assert.ok(conv.messages[1].content.includes(ADVISOR_REVIEW_OPENING_TAG))
+})
+
+// --- 痛点 2：实质交付 vs 只读巡检 / 异步等待 ---
+
+/**
+ * 造一个「查了日志 + 注册了定时任务 + 回一句进度」的回合。
+ * @param {object} runtime 运行时。
+ * @param {object} session 会话。
+ * @param {string} reply 收尾回复。
+ */
+function feedInterimTurn(runtime, session, reply) {
+  runtime.recordSessionEvent(session, userMessage('跟进后台任务进展'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('pwsh', '{"command":"Get-Content C:\\\\tmp\\\\run.log"}'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('schedule_create', '{"title":"复查"}'), 100)
+  runtime.recordSessionEvent(session, assistantMessage(reply), 100)
+}
+
+test('中途汇报回合（只读巡检 + 挂起 + 回复在等）跳过收尾审阅，且不消耗审阅配额', async () => {
+  const ctx = makeCtx('NO_CONCERNS')
+  const runtime = createRuntime()
+  const session = { id: 's-interim', header: { delegationDepth: 0, isSeeded: false } }
+  const agent = makeAgent(session)
+
+  feedInterimTurn(runtime, session, '已注册定时任务，等后台唤醒后再汇报进度')
+
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => CONFIG,
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+
+  await hook({ agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 0, '中途汇报不应请顾问')
+  assert.equal(agent.injected.length, 0)
+  assert.equal(runtime.statsOf('s-interim').finalReviewCalls, 0, '跳过不计入顾问调用统计')
+
+  // 跳过不消耗审阅配额：这一轮后来真的交付了，仍然要审。
+  runtime.recordSessionEvent(session, toolCallWith('write', '{"path":"a.md"}'), 100)
+  runtime.recordSessionEvent(session, assistantMessage('报告已写好，见 a.md。'), 100)
+  await hook({ agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 2, '真正的交付仍然要被审')
+})
+
+test('同样的工具但回复是完成确认 → 视为交付，照常审', async () => {
+  const ctx = makeCtx('NO_CONCERNS')
+  const runtime = createRuntime()
+  const session = { id: 's-confirm', header: { delegationDepth: 0, isSeeded: false } }
+  const agent = makeAgent(session)
+
+  feedInterimTurn(runtime, session, '已按计划启动定时任务')
+
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => CONFIG,
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+
+  await hook({ agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 2, '完成确认是交付，应照常审')
+  assert.ok(ctx.calls[1].request.messages[0].content[0].text.includes(REVIEW_NOTE_FINAL))
+})
+
+test('interim 模式设为 review 时照审，但改用阶段巡检口径', async () => {
+  const ctx = makeCtx('NO_CONCERNS')
+  const runtime = createRuntime()
+  const session = { id: 's-interim-review', header: { delegationDepth: 0, isSeeded: false } }
+  const agent = makeAgent(session)
+
+  feedInterimTurn(runtime, session, '已注册定时任务，等后台唤醒后再汇报进度')
+
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => ({ ...CONFIG, finalReviewInterimMode: 'review' }),
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+
+  await hook({ agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 2, 'review 模式应照审')
+  const text = ctx.calls[1].request.messages[0].content[0].text
+  assert.ok(text.includes(REVIEW_NOTE_PROACTIVE), '中途回合用阶段巡检口径')
+  assert.ok(!text.includes(REVIEW_NOTE_FINAL), '不得拿「此刻没有东西留到以后」去审中途回合')
+})
+
+// --- 痛点 4：proactive 模式的早停兜底 ---
+
+test('proactive 早停兜底：回合没走到巡检步数就收尾时补一次审阅', async () => {
+  const ctx = makeCtx('NO_CONCERNS')
+  const runtime = createRuntime()
+  const session = { id: 's-proactive', header: { delegationDepth: 0, isSeeded: false } }
+  const agent = makeAgent(session)
+
+  runtime.recordSessionEvent(session, userMessage('审计部署脚本'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('read', '{"path":"deploy.sh"}'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('read', '{"path":"deploy.sh"}'), 100)
+  runtime.recordSessionEvent(session, assistantMessage('审计完成，发现 2 处风险。'), 100)
+
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => ({
+      ...CONFIG,
+      strategy: 'proactive',
+      finalReview: false,
+      finalReviewProactiveFallback: true,
+    }),
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+
+  await hook({ agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 2, '早停回合应补一次收尾审阅')
+  assert.ok(ctx.calls[1].request.messages[0].content[0].text.includes(REVIEW_NOTE_FINAL))
+})
+
+test('proactive 早停兜底：巡检已覆盖过这一轮时不重复审', async () => {
+  const ctx = makeCtx('NO_CONCERNS')
+  const runtime = createRuntime()
+  const session = { id: 's-proactive-covered', header: { delegationDepth: 0, isSeeded: false } }
+  const agent = makeAgent(session)
+
+  runtime.recordSessionEvent(session, userMessage('审计部署脚本'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('read', '{"path":"deploy.sh"}'), 100)
+  // 这一轮已经巡检过一次。
+  runtime.resetProactiveSteps(session, true)
+  runtime.recordSessionEvent(session, assistantMessage('审计完成。'), 100)
+
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => ({
+      ...CONFIG,
+      strategy: 'proactive',
+      finalReview: false,
+      finalReviewProactiveFallback: true,
+    }),
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+
+  await hook({ agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 0, '已被巡检覆盖的回合不再补审')
+})
+
+test('proactive 早停兜底可被显式关闭', async () => {
+  const ctx = makeCtx('NO_CONCERNS')
+  const runtime = createRuntime()
+  const session = { id: 's-proactive-off', header: { delegationDepth: 0, isSeeded: false } }
+  const agent = makeAgent(session)
+
+  runtime.recordSessionEvent(session, userMessage('审计部署脚本'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('read', '{"path":"deploy.sh"}'), 100)
+
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => ({
+      ...CONFIG,
+      strategy: 'proactive',
+      finalReview: false,
+      finalReviewProactiveFallback: false,
+    }),
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+
+  await hook({ agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 0, '显式关闭兜底后不审')
 })

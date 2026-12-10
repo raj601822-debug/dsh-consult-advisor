@@ -78,6 +78,14 @@ export const DEFAULTS = Object.freeze({
   finalReviewTimeoutMs: 300000,
   // 同一轮里最多审几次（防自激循环的硬闸门）。
   finalReviewMaxPerTurn: 2,
+  // 「中途汇报」回合（只读巡检 / 把事情挂到稍后）怎么处理：
+  //   'skip'   跳过这一次收尾审阅（默认；这一轮本来就没交付什么）
+  //   'review' 照审，但用阶段巡检口径（REVIEW_NOTE_PROACTIVE），不拿「此刻没有东西
+  //             留到以后」去审一个本来就留了东西的回合
+  finalReviewInterimMode: 'skip',
+  // proactive（定时巡检）模式下的早停兜底：回合没走到巡检步数就收尾时，
+  // 补一次收尾审阅（否则短回合一次顾问都碰不到）。
+  finalReviewProactiveFallback: true,
   // 疑难会诊模式（breakthrough）多信号「卡住」检测默认阈值（简单任务保持零打扰）。
   stuckConsecutiveErrorsThreshold: 2,
   stuckToolCallsThreshold: 16,
@@ -212,6 +220,8 @@ export function normalizeConfig(raw) {
   config.finalReview = read('finalReview', DEFAULTS.finalReview) === true
   config.finalReviewTimeoutMs = positiveInt(read('finalReviewTimeoutMs', DEFAULTS.finalReviewTimeoutMs), DEFAULTS.finalReviewTimeoutMs)
   config.finalReviewMaxPerTurn = positiveInt(read('finalReviewMaxPerTurn', DEFAULTS.finalReviewMaxPerTurn), DEFAULTS.finalReviewMaxPerTurn)
+  config.finalReviewInterimMode = read('finalReviewInterimMode', DEFAULTS.finalReviewInterimMode) === 'review' ? 'review' : 'skip'
+  config.finalReviewProactiveFallback = bool(read('finalReviewProactiveFallback', DEFAULTS.finalReviewProactiveFallback), DEFAULTS.finalReviewProactiveFallback)
   config.stuckConsecutiveErrorsThreshold = positiveInt(read('stuckConsecutiveErrorsThreshold', DEFAULTS.stuckConsecutiveErrorsThreshold), DEFAULTS.stuckConsecutiveErrorsThreshold)
   config.stuckToolCallsThreshold = positiveInt(read('stuckToolCallsThreshold', DEFAULTS.stuckToolCallsThreshold), DEFAULTS.stuckToolCallsThreshold)
   config.stuckFileOpsThreshold = positiveInt(read('stuckFileOpsThreshold', DEFAULTS.stuckFileOpsThreshold), DEFAULTS.stuckFileOpsThreshold)

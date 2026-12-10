@@ -52,3 +52,9 @@
         refineEnabled: false
         refineThreshold: 0.6
         maxRefinements: 3
+        # Final review before delivery: 'skip' drops progress-only turns,
+        # 'review' audits them with the interim rubric instead of the final one.
+        finalReviewInterimMode: 'skip'
+        # Review once when a periodic-patrol turn closes before reaching the
+        # patrol interval, so short turns still reach the advisor.
+        finalReviewProactiveFallback: true

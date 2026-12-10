@@ -36,9 +36,10 @@ import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
 import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
 import { buildConversation } from './conversation.js'
 import { requestConsent } from './consent.js'
+import { classifyTurnDelivery } from './delivery.js'
 import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { writeDiag } from './diag.js'
-import { buildReviewAdviceText, buildReviewSummary, parseReviewOutcome, REVIEW_NOTE_FINAL } from './review.js'
+import { buildReviewAdviceText, buildReviewSummary, parseReviewOutcome, REVIEW_NOTE_FINAL, REVIEW_NOTE_PROACTIVE } from './review.js'
 import { makePhaseSignal } from './runtime.js'
 
 /** 收尾审阅注入主模型时的消息来源标识（与主动巡检同一来源，客户端只认这一种）。 */
@@ -117,7 +118,12 @@ export function createFinalReviewHook(deps) {
     if (!agent || !agent.session) return
     if (signal?.aborted) return
     const config = readConfig()
-    if (!config.enabled || config.finalReview !== true) return
+    if (!config.enabled) return
+    // proactive（定时巡检）模式的早停兜底：回合没走到巡检步数就收尾时，
+    // 补一次收尾审阅。否则短回合一次顾问都碰不到（实机 T4 flash-proactive
+    // rep=1 只跑了 4 次只读工具就提前结束，advisor 0 触达，基线 5/8 失败）。
+    const proactiveFallback = config.strategy === 'proactive' && config.finalReviewProactiveFallback === true
+    if (config.finalReview !== true && !proactiveFallback) return
     if (!isNativeTopLevel(agent)) return
     if (!isPilotPreset(resolvePresetId(ctx, agent), config)) return
     const sessionId = agent.session.id
@@ -143,6 +149,30 @@ export function createFinalReviewHook(deps) {
     if (work.sinceReview <= 0) return
     // 模型自己问过顾问且此后没再干活 → 顾问已经看过这批工作，不必再问。
     if (work.advisorSawAllWork) return
+    // proactive 兜底只补「巡检没覆盖过」的那一批活：同一批工作不审两遍。
+    if (proactiveFallback && config.finalReview !== true) {
+      if ((runtime.proactiveReviewCountSinceUser?.(agent.session) ?? 0) > 0) return
+    }
+
+    // 这一轮是「实质交付」还是「只读巡检 / 异步等待」？
+    //
+    // `REVIEW_NOTE_FINAL` 逐字告诉顾问「此刻没有任何东西留到以后」。当这一轮
+    // 只是查了日志、注册了个定时任务、然后输出「进度更新，稍后复查」时，那条
+    // note 就是错的：顾问会把「稍后复查」当成「把没做完的事当成做完了」，要求
+    // 主模型改写回复（实机表现：每次 30–90 秒，并反复要求删掉「稍后复查」）。
+    const summary = runtime.turnWorkSummary?.(agent.session)
+    const delivery = classifyTurnDelivery(summary?.tools ?? [], summary?.reply ?? '')
+    let note = REVIEW_NOTE_FINAL
+    if (delivery === 'interim') {
+      const interimMode = config.finalReviewInterimMode ?? 'skip'
+      if (interimMode === 'skip') {
+        // 跳过时不消耗本轮审阅配额，也不写审阅基线：后面的真交付仍然会被审。
+        void writeDiag('final-review:skipped-interim', { sessionId, turn })
+        return
+      }
+      // 照审，但换阶段口径：不拿「此刻没有东西留到以后」去审一个本来就留了东西的回合。
+      note = REVIEW_NOTE_PROACTIVE
+    }
 
     const route = `${routeInfo.provider}/${routeInfo.model}`
     if (advisorRouteBlockReason(routeInfo.provider, config.routeContract, config.routeTransport)) return
@@ -175,7 +205,7 @@ export function createFinalReviewHook(deps) {
         maxOutputTokens: config.maxOutputTokens,
         phase: 'review',
         advisorMode: 'silent-review',
-        note: REVIEW_NOTE_FINAL,
+        note,
       })
       if (outbound.blocked) {
         runtime.recordAdvisorCall?.(sessionId, {

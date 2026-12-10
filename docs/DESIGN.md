@@ -30,7 +30,7 @@ After the three-entry hot updates and three collaboration strategies (`minimax` 
 
 1. **`pilotPreset: 'standard'` blocked other presets**: now empty (no preset filtering).
 2. **Two of three entry points were missing and `/advisor` failed silently**: `commands` is now in `inject`, and the `client.js` settings section and model menu entries were added.
-3. **No writable live config**: `Config` is now exported with 8 `.volatile()` fields (`enabled`, `provider`, `model`, `reasoningEffort`, `strategy`, `reviewEverySteps`, `scope`, `mainModels`), editable immediately without restart.
+3. **No writable live config**: `Config` is now exported with 12 `.volatile()` fields (`enabled`, `route`, `provider`, `model`, `reasoningEffort`, `strategy`, `reviewEverySteps`, `scope`, `finalReview`, `finalReviewInterimMode`, `finalReviewProactiveFallback`, `mainModels`), editable immediately without restart.
 
 ---
 
@@ -101,7 +101,7 @@ This plugin uses [MiniMax Code advisor mode](https://code.minimax.io/docs/code/a
 
 ## Validation status
 
-- **Offline validation**: `npm test` (226/226) and `npm run check` are green, covering three strategies, the final review before delivery (advice handed back / `NO_CONCERNS` silence / no work no review / per-turn cap), the dedicated review prompt family and the `<advisor-review>` tag, tool argument passing and redaction/rejection, O(1) UTF-8 boundary truncation, Chinese verdicts, multimodal fallback, connectivity probe, global/session stats, UI interactions, `client.js` build sync, and the dsh-go native tool card, strip and panel.
+- **Offline validation**: `npm test` (260/260) and `npm run check` are green, covering three strategies, the final review before delivery (advice handed back / `NO_CONCERNS` silence / no work no review / per-turn cap), the dedicated review prompt family and the `<advisor-review>` tag, tool argument passing and redaction/rejection, O(1) UTF-8 boundary truncation, Chinese verdicts, multimodal fallback, connectivity probe, global/session stats, UI interactions, `client.js` build sync, and the dsh-go native tool card, strip and panel.
 - **Real-machine acceptance (passed 2026-12-07)**: see [evaluation/V3-VALIDATION.md](../evaluation/V3-VALIDATION.md) — zero-schema-rejection load self-check on `DeepSeek Harness.exe`, plus a human-confirmed per-send `antigravity/gemini-4-hydrogen-medium` single dispatch (`attempts=1`), zero native tools (`toolSteps=0`), and a canary leak check (`canaryHeld=true`).
 - **Final review live validation (passed 2026-12-09)**: see [evaluation/FINAL-REVIEW-VALIDATION.md](../evaluation/FINAL-REVIEW-VALIDATION.md) — `agent/turn-stopping` really fires on a live host, the review request really goes out (`antigravity/gemini-4-neon`, 69.4s), the outcome is classified as `advice`, the `<advisor-review>` message enters the conversation, **the main model really rewrites its reply** (3 assistant messages), the turn is reviewed only once (`finalReviewStarts=1`), and there are no schema errors. The advisor's judgement caught two constraints quoted from the user and the case of file content posing as a user requirement.
   - Known boundary: DSH's `turn-stopping` fires after the reply is committed, so the user sees the first reply and then the rewritten one in the same turn.

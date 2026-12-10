@@ -66,3 +66,48 @@ test('recordSessionEvent 超出 maxEvents 时保留首条用户消息与最近�
   assert.equal(snap.events[0].data.content[0].text, 'FIRST')
   assert.equal(snap.events.at(-1).data.message.content[0].text, 'msg-9')
 })
+
+test('turnWorkSummary 按语义分类本轮工具调用，并记录收尾回复', () => {
+  const runtime = createRuntime()
+  const session = { id: 's-summary' }
+  runtime.recordSessionEvent(session, { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: '跟进' }], source: { kind: 'user' } } }, 100)
+  runtime.recordSessionEvent(session, { seq: 2, type: 'tool/call', data: { name: 'pwsh', callId: 'c1', arguments: '{"command":"Get-Content a.log"}' } }, 100)
+  runtime.recordSessionEvent(session, { seq: 3, type: 'tool/call', data: { name: 'schedule_create', callId: 'c2', arguments: '{}' } }, 100)
+  runtime.recordSessionEvent(session, { seq: 4, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '已注册，稍后复查' }] } } }, 100)
+
+  const summary = runtime.turnWorkSummary(session)
+  assert.equal(summary.readonly, 1)
+  assert.equal(summary.async, 1)
+  assert.equal(summary.mutating, 0)
+  assert.equal(summary.unknown, 0)
+  assert.equal(summary.tools.length, 2)
+  assert.equal(summary.reply, '已注册，稍后复查')
+})
+
+test('新的人工输入重置本轮语义分类与收尾回复', () => {
+  const runtime = createRuntime()
+  const session = { id: 's-reset' }
+  runtime.recordSessionEvent(session, { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: '第一轮' }], source: { kind: 'user' } } }, 100)
+  runtime.recordSessionEvent(session, { seq: 2, type: 'tool/call', data: { name: 'write', callId: 'c1', arguments: '{}' } }, 100)
+  runtime.recordSessionEvent(session, { seq: 3, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '写好了' }] } } }, 100)
+  assert.equal(runtime.turnWorkSummary(session).mutating, 1)
+
+  runtime.recordSessionEvent(session, { seq: 4, type: 'user/message', data: { content: [{ type: 'text', text: '第二轮' }], source: { kind: 'user' } } }, 100)
+  const summary = runtime.turnWorkSummary(session)
+  assert.equal(summary.mutating, 0)
+  assert.equal(summary.tools.length, 0)
+  assert.equal(summary.reply, '')
+})
+
+test('主动巡检计数区分「总会话」与「自上次人工输入以来」', () => {
+  const runtime = createRuntime()
+  const session = { id: 's-proactive-count' }
+  runtime.recordSessionEvent(session, { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: '第一轮' }], source: { kind: 'user' } } }, 100)
+  runtime.resetProactiveSteps(session, true)
+  assert.equal(runtime.proactiveReviewCountOf(session), 1)
+  assert.equal(runtime.proactiveReviewCountSinceUser(session), 1)
+
+  runtime.recordSessionEvent(session, { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: '第二轮' }], source: { kind: 'user' } } }, 100)
+  assert.equal(runtime.proactiveReviewCountOf(session), 1, '总会话计数不清零')
+  assert.equal(runtime.proactiveReviewCountSinceUser(session), 0, '人工输入后重新计数')
+})

@@ -6,6 +6,7 @@
 
 import { MainUsageFolder } from './main-usage.js'
 import { createSessionStuckTracker } from './stuck-detector.js'
+import { classifyToolCall } from './delivery.js'
 
 /**
  * 阶段超时的标记错误。用它把"超时"和"被取消"区分开。
@@ -58,6 +59,48 @@ export function makePhaseSignal(sources, ms, phase = 'request') {
       clearTimeout(timer)
       for (const [source, onAbort] of listeners) source.removeEventListener('abort', onAbort)
     },
+  }
+}
+
+/**
+ * 从内容块数组里取出纯文本（只看 text 块）。
+ * @param {unknown} blocks 内容块。
+ * @returns {string} 拼接后的文本。
+ */
+function textOf(blocks) {
+  if (!Array.isArray(blocks)) return ''
+  const parts = []
+  for (const block of blocks) {
+    if (block?.type === 'text' && typeof block.text === 'string' && block.text.length > 0) parts.push(block.text)
+  }
+  return parts.join('\n')
+}
+
+/**
+ * 造一个会话级状态容器。
+ * @param {() => number} now 运行时时钟。
+ * @returns {object} 新状态。
+ */
+function newSessionState(now) {
+  return {
+    events: [],
+    overflow: false,
+    turn: undefined,
+    stepsSinceProactive: 0,
+    proactiveReviews: 0,
+    // 自上次人工输入以来已经发生过的主动巡检次数（proactive 早停兜底用）。
+    proactiveReviewsSinceUser: 0,
+    stuck: createSessionStuckTracker({ now }),
+    // 交付前审阅用的工作计数（见 reviewWorkState）。
+    workTotal: 0,
+    lastUserWork: 0,
+    lastConsultWork: 0,
+    lastReviewWork: 0,
+    // 本轮工具调用的语义分布与清单（见 delivery.js）。
+    turnKinds: { mutating: 0, readonly: 0, async: 0, unknown: 0 },
+    turnTools: [],
+    // 本轮最近一条助手正文（用于判断「这一轮是不是只播报了进度」）。
+    turnReply: '',
   }
 }
 
@@ -160,19 +203,7 @@ export function createRuntime(options = {}) {
       globalMainFolder.apply(event)
       let current = sessionLogs.get(session)
       if (!current) {
-        current = {
-          events: [],
-          overflow: false,
-          turn: undefined,
-          stepsSinceProactive: 0,
-          proactiveReviews: 0,
-          stuck: createSessionStuckTracker({ now }),
-          // 交付前审阅用的工作计数（见 reviewWorkState）。
-          workTotal: 0,
-          lastUserWork: 0,
-          lastConsultWork: 0,
-          lastReviewWork: 0,
-        }
+        current = newSessionState(now)
         sessionLogs.set(session, current)
       }
       if (event.type === 'turn/start' && event.data?.turn !== undefined) {
@@ -186,15 +217,29 @@ export function createRuntime(options = {}) {
       } else if (event.type === 'tool/call') {
         // 其它工具调用 = 主模型真的干了活（读文件、跑命令、写产物）。
         current.workTotal += 1
+        // 语义分类：本轮这一批工具是「只读巡检」「写产物」还是「挂到稍后」。
+        const kind = classifyToolCall(event.data?.name, event.data?.arguments ?? event.data?.args ?? event.data?.input)
+        if (kind in current.turnKinds) current.turnKinds[kind] += 1
+        else current.turnKinds.unknown += 1
+        current.turnTools.push({ name: event.data?.name, args: event.data?.arguments ?? event.data?.args ?? event.data?.input })
+        if (current.turnTools.length > 200) current.turnTools.shift()
       } else if (event.type === 'user/message') {
         const kind = event.data?.source?.kind
         if (kind === 'user') {
           // 新的人工输入开启一段新工作：交付前审阅的「这一轮有没有干活」从这里算起。
           current.lastUserWork = current.workTotal
+          // 本轮的语义分类与收尾回复也归零：上一轮的「中途汇报」不该拖到这一轮。
+          current.turnKinds = { mutating: 0, readonly: 0, async: 0, unknown: 0 }
+          current.turnTools = []
+          current.turnReply = ''
+          current.proactiveReviewsSinceUser = 0
         } else if (kind === 'plugin:consult-advisor') {
           // 插件注入的 notice 不是人工输入，不重置工作计数（否则防环会失效）。
           current.stepsSinceProactive = 0
         }
+      } else if (event.type === 'assistant/message') {
+        const text = textOf(event.data?.message?.content)
+        if (text !== '') current.turnReply = text
       }
       current.stuck.observeEvent(event)
       current.events.push(event)
@@ -261,23 +306,14 @@ export function createRuntime(options = {}) {
       if (session === null || session === undefined || typeof session !== 'object') return
       let current = sessionLogs.get(session)
       if (!current) {
-        current = {
-          events: [],
-          overflow: false,
-          turn: undefined,
-          stepsSinceProactive: 0,
-          proactiveReviews: 0,
-          stuck: createSessionStuckTracker({ now }),
-          // 交付前审阅用的工作计数（见 reviewWorkState）。
-          workTotal: 0,
-          lastUserWork: 0,
-          lastConsultWork: 0,
-          lastReviewWork: 0,
-        }
+        current = newSessionState(now)
         sessionLogs.set(session, current)
       }
       current.stepsSinceProactive = 0
-      if (countReview) current.proactiveReviews += 1
+      if (countReview) {
+        current.proactiveReviews += 1
+        current.proactiveReviewsSinceUser += 1
+      }
     },
 
     /**
@@ -288,6 +324,42 @@ export function createRuntime(options = {}) {
     proactiveReviewCountOf(session) {
       const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
       return current?.proactiveReviews ?? 0
+    },
+
+    /**
+     * 读取该会话**自上次人工输入以来**已发生的主动巡检次数。
+     *
+     * proactive 早停兜底用它判断「这一轮的工作是不是已经被巡检覆盖过」：
+     * 覆盖过就不再补一次收尾审阅，避免同一批工作被审两遍。
+     * @param {object} session 会话对象。
+     * @returns {number} 次数。
+     */
+    proactiveReviewCountSinceUser(session) {
+      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
+      return current?.proactiveReviewsSinceUser ?? 0
+    },
+
+    /**
+     * 读取该会话本轮的工具调用语义分布、工具清单与收尾回复。
+     *
+     * 交付前审阅用它区分「实质交付」与「只读巡检 / 异步等待」回合（见 delivery.js）。
+     * @param {object} session 会话对象。
+     * @returns {{mutating: number, readonly: number, async: number, unknown: number, tools: object[], reply: string}} 本轮摘要。
+     */
+    turnWorkSummary(session) {
+      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
+      if (!current) {
+        return { mutating: 0, readonly: 0, async: 0, unknown: 0, tools: [], reply: '' }
+      }
+      const kinds = current.turnKinds ?? { mutating: 0, readonly: 0, async: 0, unknown: 0 }
+      return {
+        mutating: kinds.mutating ?? 0,
+        readonly: kinds.readonly ?? 0,
+        async: kinds.async ?? 0,
+        unknown: kinds.unknown ?? 0,
+        tools: (current.turnTools ?? []).slice(),
+        reply: current.turnReply ?? '',
+      }
     },
 
     /**

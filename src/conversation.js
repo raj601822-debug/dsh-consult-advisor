@@ -23,6 +23,64 @@ const COMPACT_TOOL_ARGS_BYTES = 400
 export const OMITTED_MARKER = '[…earlier messages omitted to fit the advisor context window…]'
 
 /**
+ * 运行时事件来源（不是人工指令，但顾问必须看得见）。
+ *
+ * 依据两份证据确定：
+ * 1. DSH 的 `MessageSourceMap` 类型声明；
+ * 2. 本机 2218 份真实会话日志（401728 条事件）的 `user/message` 事件分布——
+ *    共 23 种来源：`user`(3453)、`time-context`(2954)、`runtime-context`(2249)、
+ *    `dsh-mnemon`(2146)、`agent-instructions`(1711)、`skill-catalog`(1048)、
+ *    `dsh-ops:step-tail`(359)、`tool-jobs`(203)、`model-selection`(112)、
+ *    `plugin:consult-advisor`(55)、`subagent-settled`(37)、`agent-message`(25)、
+ *    `user-approval`(22)、`compact-checkpoint`(19)、`repeat-tool-reminder`(10)、
+ *    `ptc-mode`(10)、`working-directory`(9)、`cc-safety-net`(9)、`goal`(7)、
+ *    `plugin:agy-link`(5)、`tool-goal`(2)、`action-cards`(2)、`agent-teams`(1)。
+ *
+ * 旧实现保留了 `user`（人工输入），并在过滤前单独处理了 `plugin:consult-advisor`
+ * （顾问自己的注入），**其余 21 种来源全部被丢掉**。
+ *
+ * 现在放行其中**会改变这一轮性质**的 10 类：
+ * - `tool-jobs`：后台作业完成通知（实机原文：“background job pwsh-… finished
+ *   [status: completed, exit code: 0]. Read its output with job_output.”）——
+ *   旧实现把它整条丢掉，顾问因此「看不到后台任务的状态」；
+ * - `schedule`：定时唤醒（DSH `dsh-schedule` 用 `source:{kind:'schedule'}` 注入）；
+ * - `subagent-settled` / `agent-message` / `team-message` / `agent-teams`：后台代理与团队消息；
+ * - `goal` / `tool-goal`：目标轮次与目标受阻通知（当前任务的权威口径）；
+ * - `webhook` / `user-question-reply`：外部推送与用户回话。
+ *
+ * 其余（时间快照、运行时上下文、记忆快照、指令目录、重复工具提醒等）是每轮都会
+ * 出现的系统噪声，放进转录只会挤占预算。
+ *
+ * 这些消息进转录时带 `[runtime notice · <kind>]` 标记，并且**绝不计入
+ * `userMessages`**：`requireOwnerSource` 的语义是「这条会话里真的有主人」，
+ * 调度唤醒、后台作业通知都不是主人。
+ */
+const RUNTIME_NOTICE_KINDS = new Set([
+  'schedule',
+  'webhook',
+  'tool-jobs',
+  'team-message',
+  'agent-teams',
+  'subagent-settled',
+  'agent-message',
+  'goal',
+  'tool-goal',
+  'user-question-reply',
+])
+
+/**
+ * 判断一条消息是不是**人工指令**。
+ *
+ * 只认 `role: 'user'` 且没有被显式标成非人工的消息；运行时通知走 `role: 'notice'`，
+ * 天然不满足这个条件。
+ * @param {object} message 消息。
+ * @returns {boolean} 是否人工指令。
+ */
+export function isHumanMessage(message) {
+  return message?.role === 'user' && message?.human !== false
+}
+
+/**
  * 把内容块数组压成纯文本；图片保留为可转发的块。
  * @param {readonly object[]} blocks 内容块。
  * @returns {{text: string, images: object[]}} 文本与图片块。
@@ -147,7 +205,19 @@ export function buildConversation(events) {
         }
         continue
       }
-      if (kind !== 'user') continue
+      if (kind !== 'user') {
+        if (!RUNTIME_NOTICE_KINDS.has(kind)) continue
+        // 运行时事件：进转录，但带明确的角色标记，且不算人工指令。
+        const { text } = splitBlocks(message.content)
+        if (text.trim().length === 0) continue
+        messages.push({
+          role: 'notice',
+          name: kind,
+          content: `[runtime notice · ${kind}]\n${clip(text).text}`,
+          isError: false,
+        })
+        continue
+      }
       const { text, images } = splitBlocks(message.content)
       if (text.trim().length === 0 && images.length === 0) continue
       const clipped = clip(text)
@@ -155,6 +225,7 @@ export function buildConversation(events) {
       messages.push({
         role: 'user',
         content: clipped.text,
+        human: true,
         ...(images.length > 0 ? { images } : {}),
       })
       continue
@@ -169,7 +240,11 @@ export function buildConversation(events) {
     if (event.type === 'tool/result') {
       const message = event.data?.message
       const callId = message?.source?.callId
-      if (message?.source?.kind !== 'tool') continue
+      const sourceKind = message?.source?.kind
+      // DSH 的 `ToolMessageSource` 恒为 `{ kind: 'tool', callId }`——原生工具、MCP 工具、
+      // 任务板与定时器工具的结果都是这一种，所以这里不是过滤盲区。
+      // 宽容分支只兜住「没有 source 但 callId 能对上已登记调用」的历史形态。
+      if (sourceKind !== 'tool' && !(sourceKind === undefined && callMeta.has(callId))) continue
       const meta = callMeta.get(callId)
       const name = meta?.name ?? 'tool'
       const args = meta?.args ?? ''
@@ -198,9 +273,29 @@ function messageCost(message) {
 }
 
 /**
+ * 把一条消息压到给定字节预算内（正文截断，参数原样保留）。
+ * @param {object} message 消息。
+ * @param {number} allowedBytes 允许的总字节。
+ * @returns {object} 压短后的消息。
+ */
+function clipMessageToBudget(message, allowedBytes) {
+  const argsBytes = typeof message?.args === 'string' && message.args.length > 0
+    ? Buffer.byteLength(message.args, 'utf8') + 16
+    : 0
+  const room = Math.max(allowedBytes - 64 - argsBytes - 128, 0)
+  return { ...message, content: clip(String(message?.content ?? ''), room).text }
+}
+
+/**
  * 按顾问上下文窗口裁剪对话。
  *
- * 超窗时：保留第一条用户消息（原始任务）与最近的若干条，中间插入省略标记。
+ * 双锚点：**首条人工指令**（原始任务）与**最近一条人工指令**（最新诉求）。
+ * 只锚首条会让几十轮前的旧诉求否决当前交付——实机表现是：会话从「P0 真机验收」
+ * 推进到「P1 评测闭环」后，收尾审阅仍引用最开头保留的 P0 提示要求不得仅以 P1 结案。
+ *
+ * 预算分配顺序：**先给锚点预留**，剩下的再从尾部往前装；不够时按
+ * 「保留最新指令 > 保留原始任务」的顺序降级，最后才截短锚点正文，绝不突破预算。
+ * 输出保持原始顺序，缺口处插入省略标记。
  * @param {object[]} messages 完整对话。
  * @param {number} maxBytes 字节预算。
  * @returns {{messages: object[], omitted: number, truncated: boolean, images: object[]}} 裁剪结果。
@@ -213,33 +308,114 @@ export function trimConversation(messages, maxBytes) {
   const size = list => list.reduce((sum, message) => sum + messageCost(message), 0)
   if (size(messages) <= maxBytes) return { messages, omitted: 0, truncated: false, images: collectImages(messages) }
 
-  // 先保住第一条用户消息（原始任务），再从尾部往前装最近的若干条。
-  const firstUserIndex = messages.findIndex(message => message.role === 'user')
-  const head = firstUserIndex >= 0 ? [messages[firstUserIndex]] : []
-  const headBytes = size(head)
   const markerBytes = Buffer.byteLength(OMITTED_MARKER, 'utf8') + 64
-  const budget = Math.max(maxBytes - headBytes - markerBytes, 0)
+  // 最多三处缺口：锚点之前、两个锚点之间、锚点之后。
+  const markerReserve = markerBytes * 3
 
+  const humanIndices = []
+  for (let i = 0; i < messages.length; i += 1) {
+    if (isHumanMessage(messages[i])) humanIndices.push(i)
+  }
+  const firstHuman = humanIndices.length > 0 ? humanIndices[0] : -1
+  const lastHuman = humanIndices.length > 1 ? humanIndices[humanIndices.length - 1] : firstHuman
+
+  // 锚点降级：预算不够时先丢最老的（原始任务），保最新指令。
+  let anchorIndexes = []
+  if (firstHuman >= 0) anchorIndexes.push(firstHuman)
+  if (lastHuman >= 0 && lastHuman !== firstHuman) anchorIndexes.push(lastHuman)
+  while (anchorIndexes.length > 1 && size(anchorIndexes.map(i => messages[i])) + markerReserve > maxBytes) {
+    anchorIndexes.shift()
+  }
+  let anchorMessages = anchorIndexes.map(i => messages[i])
+  if (anchorIndexes.length === 1 && size(anchorMessages) + markerBytes * 2 > maxBytes) {
+    anchorMessages = [clipMessageToBudget(messages[anchorIndexes[0]], maxBytes - markerBytes * 2)]
+  }
+  const anchorCost = size(anchorMessages)
+
+  // 剩下的预算从尾部往前装最近的消息（锚点本身已经在固定位，不再重复装）。
+  const anchorSet = new Set(anchorIndexes)
   const tail = []
   let used = 0
+  const tailBudget = Math.max(maxBytes - anchorCost - markerReserve, 0)
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (i === firstUserIndex) continue
-    const message = messages[i]
-    const cost = messageCost(message)
-    if (used + cost > budget) break
-    tail.unshift(message)
+    if (anchorSet.has(i)) continue
+    const cost = messageCost(messages[i])
+    if (used + cost > tailBudget) break
+    tail.unshift(i)
     used += cost
   }
-  const omitted = messages.length - head.length - tail.length
-  const result = [...head]
-  if (omitted > 0) result.push({ role: 'user', content: OMITTED_MARKER })
-  result.push(...tail)
-  return { messages: result, omitted, truncated: omitted > 0, images: collectImages(result) }
+
+  const kept = new Set([...anchorIndexes, ...tail])
+  const result = []
+  let gap = 0
+  for (let i = 0; i < messages.length; i += 1) {
+    if (kept.has(i)) {
+      if (gap > 0) {
+        result.push({ role: 'user', content: OMITTED_MARKER })
+        gap = 0
+      }
+      const anchorSlot = anchorIndexes.indexOf(i)
+      result.push(anchorSlot >= 0 ? anchorMessages[anchorSlot] : messages[i])
+      continue
+    }
+    gap += 1
+  }
+  if (gap > 0) result.push({ role: 'user', content: OMITTED_MARKER })
+
+  const omitted = messages.length - kept.size
+  return {
+    messages: result,
+    omitted,
+    truncated: omitted > 0,
+    images: collectImages(result),
+  }
 }
 
+/**
+ * 压缩模式下**完整保留**的工具结果。
+ *
+ * 两类：
+ * 1. 文件与命令类（写文件、跑命令）——改动本身就是审阅对象。
+ * 2. **控制/状态类**——任务板、定时器、协作团队、子代理、待办清单、问答、后台作业与
+ *    终端读取。这类工具的返回值是「事情排到哪儿了」的唯一证据。
+ *
+ * 依据（本机真实日志按 callId 配对 `tool/call` 与 `tool/result`，2218 个会话 / 60505 条
+ * 配对结果，命令见交接记录）：
+ * - 任务板与定时器类返回体确实远超 1200 字节的预览阈值：`task_board_get` 18/18 条超阈
+ *   （中位 3604B，最大 18550B）、`task_board_manage` 2/2（8230B）、`schedule_create` 2/3
+ *   （中位 1784B）、`agent_teams_claim_task` 1/1（3419B）、`task_board_update` 1/1（3437B）；
+ * - 后台作业输出同样超阈：`job_output` 6 条中 3 条超阈（最大 12101B），`terminal_read`
+ *   38 条中 5 条超阈；
+ * - 这类结果被截成 1200 字节预览后，顾问看到的就是残缺 JSON——实机表现是审阅模型反复说
+ *   「看不到任务状态与调度确认」，并要求主模型撤回已经真实读到的状态。
+ *
+ * 未列入的 `consult_advisor`（自身建议，262 条里 196 条超阈）**有意**仍走压缩：
+ * 建议正文被截短的影响远小于状态丢失，而保留全文会显著推高顾问侧的 token 成本。
+ */
 const COMPACT_TOOL_KEEP = new Set([
   'write', 'edit', 'apply_patch', 'patch', 'bash', 'pwsh', 'shell', 'terminal', 'run_command', 'write_file', 'edit_file',
+  // 任务板
+  'task_board_create', 'task_board_get', 'task_board_list', 'task_board_run', 'task_board_schedule',
+  'task_board_update', 'task_board_manage', 'task_board_set_parent',
+  // 定时器
+  'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
+  // 协作团队
+  'agent_teams_create', 'agent_teams_approve', 'agent_teams_edit_plan', 'agent_teams_add_member',
+  'agent_teams_remove_member', 'agent_teams_create_task', 'agent_teams_reassign_task',
+  'agent_teams_claim_task', 'agent_teams_update_task', 'agent_teams_amend_task',
+  'agent_teams_send_message', 'agent_teams_status', 'agent_teams_resume', 'agent_teams_delete',
+  // 其它状态面
+  'todo_write', 'ask_user_question', 'wait_agent', 'job_output', 'job_list',
+  'terminal_read',
+  'subagent', 'subagent_fork', 'workflow', 'ralph',
+  'remote_create_session', 'remote_send_message', 'remote_read_session', 'remote_wait_sessions',
 ])
+
+/**
+ * compact 模式下完整保留的工具名集合（导出给回归测试与离线分析用）。
+ * @type {Set<string>}
+ */
+export { COMPACT_TOOL_KEEP }
 const COMPACT_READ_PREVIEW_BYTES = 1200
 
 /**

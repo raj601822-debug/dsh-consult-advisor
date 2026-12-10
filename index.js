@@ -77,6 +77,12 @@ export const Config = z.object({
   /** 交付前收尾审阅：回合收尾时由宿主确定性地请顾问复核一次（上游 0.8.5 final review）。 */
   finalReview: z.boolean().default(true).volatile()
     .description({ zh: '交付前审阅：回合收尾时由运行时请顾问复核一次，有建议就让主模型改写回复。', en: 'Final review: the runtime asks the advisor once before the turn closes, and the main model rewrites its reply if there is advice.' }),
+  /** 「中途汇报」回合（只读巡检 / 异步等待）是否要审：跳过，还是改用阶段巡检口径。 */
+  finalReviewInterimMode: z.string().default('skip').volatile()
+    .description({ zh: '中途汇报审阅：只查状态、等后台这类回合跳过收尾审阅（可选改为按阶段巡检口径审）。', en: 'Interim turns: skip the final review for progress-only turns, or review them with the interim rubric.' }),
+  /** proactive 模式下回合没走到巡检步数就收尾时，是否补一次收尾审阅。 */
+  finalReviewProactiveFallback: z.boolean().default(true).volatile()
+    .description({ zh: '早停兜底：定时巡检模式下回合提前收尾时补审一次，避免短回合一次都碰不到顾问。', en: 'Early-stop fallback: review once when a periodic-patrol turn closes before reaching the patrol interval.' }),
   /** 仅指定主模型时的白名单（每项形如 "provider/model"）。 */
   mainModels: z.array(z.string()).default([]).volatile()
     .description({ zh: '指定主模型：生效范围选「仅指定」时生效的主模型清单。', en: 'Main models: which main models are in scope when the scope is "selected".' }),
