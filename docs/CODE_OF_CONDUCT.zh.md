@@ -1,6 +1,6 @@
 # 行为准则（Code of Conduct）
 
-[English](CODE_OF_CONDUCT.md) · [简体中文](CODE_OF_CONDUCT.zh.md)
+[English](../.github/CODE_OF_CONDUCT.md) · [简体中文](CODE_OF_CONDUCT.zh.md)
 
 ## 我们的承诺
 

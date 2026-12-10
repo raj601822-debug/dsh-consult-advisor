@@ -1,6 +1,6 @@
 # Code of conduct
 
-[English](CODE_OF_CONDUCT.md) · [简体中文](CODE_OF_CONDUCT.zh.md)
+[English](CODE_OF_CONDUCT.md) · [简体中文](../docs/CODE_OF_CONDUCT.zh.md)
 
 ## Our pledge
 

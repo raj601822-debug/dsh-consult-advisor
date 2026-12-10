@@ -35,4 +35,4 @@ The direction of this plugin: **give any model combination an independent adviso
 
 ## How to participate
 
-See "Want to help but not sure where to start" in [CONTRIBUTING.md](../CONTRIBUTING.md). Any item in the table above can be split into small issues to claim.
+See "Want to help but not sure where to start" in [CONTRIBUTING.md](../.github/CONTRIBUTING.md). Any item in the table above can be split into small issues to claim.

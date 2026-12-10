@@ -1,6 +1,6 @@
 # 安全策略
 
-[English](SECURITY.md) · [简体中文](SECURITY.zh.md)
+[English](../.github/SECURITY.md) · [简体中文](SECURITY.zh.md)
 
 ## 支持的版本
 

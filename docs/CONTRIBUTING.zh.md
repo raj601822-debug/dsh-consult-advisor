@@ -1,6 +1,6 @@
 # 参与维护 dsh-consult-advisor
 
-[English](CONTRIBUTING.md) · [简体中文](CONTRIBUTING.zh.md)
+[English](../.github/CONTRIBUTING.md) · [简体中文](CONTRIBUTING.zh.md)
 
 这是 DSH 的顾问模式插件：把任意两个模型组成「主力 + 顾问」搭档，顾问只读完整对话、只给书面建议。
 代码量不大，但**跨厂商路由、脱敏、契约观测、UI 热更新**这几处很容易出回归，所以贡献前请先读这一页。
@@ -69,4 +69,4 @@ npm test
 
 ## 行为准则
 
-参与即表示同意 [行为准则](CODE_OF_CONDUCT.md)。
+参与即表示同意 [行为准则](../.github/CODE_OF_CONDUCT.md)（[简体中文](CODE_OF_CONDUCT.zh.md)）。

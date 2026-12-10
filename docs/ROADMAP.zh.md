@@ -35,4 +35,4 @@
 
 ## 怎么参与
 
-看 [CONTRIBUTING.md](../CONTRIBUTING.md) 的「想帮忙但不确定从哪下手」。上表里任何一项都可以拆成小 issue 认领。
+看 [CONTRIBUTING.md](../.github/CONTRIBUTING.md) 的「想帮忙但不确定从哪下手」。上表里任何一项都可以拆成小 issue 认领。

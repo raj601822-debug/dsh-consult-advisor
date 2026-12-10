@@ -1,6 +1,6 @@
 # Security policy
 
-[English](SECURITY.md) · [简体中文](SECURITY.zh.md)
+[English](SECURITY.md) · [简体中文](../docs/SECURITY.zh.md)
 
 ## Supported versions
 

@@ -155,7 +155,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 | `confirmBeforeSend` | `false` | `true` 时每次外发前都要你确认预览 |
 | `maxConversationBytes` | `120000` | 单次外发字节上限 |
 
-细节见 [SECURITY.md](SECURITY.md)。
+细节见 [SECURITY.md](.github/SECURITY.md)。
 
 ## 配置参考
 
@@ -180,11 +180,11 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 这个插件想长期可用，靠一个人维护不住，欢迎一起搭：
 
 - **报告问题 / 提需求**：开 [issue](https://github.com/raj601822-debug/dsh-consult-advisor/issues)。新功能请先开 issue 讨论，避免白做。
-- **认领任务**：[CONTRIBUTING.md](CONTRIBUTING.md) 里列了适合新来人的方向（文档翻译、评测样本、Provider 适配、UI 体验、回归防线），留言即可认领。
+- **认领任务**：[CONTRIBUTING.md](.github/CONTRIBUTING.md) 里列了适合新来人的方向（文档翻译、评测样本、Provider 适配、UI 体验、回归防线），留言即可认领。
 - **路线图**：[docs/ROADMAP.md](docs/ROADMAP.md) 列了接下来要做的事和明确不做的事，欢迎在其中提 PR。
-- **提交 PR**：见 [CONTRIBUTING.md](CONTRIBUTING.md) 的硬约束与自检清单；本地跑 `npm run check && npm test` 即可。
-- **安全漏洞**：不要公开 issue，按 [SECURITY.md](SECURITY.md) 私下报告。
-- **行为准则**：[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+- **提交 PR**：见 [CONTRIBUTING.md](.github/CONTRIBUTING.md) 的硬约束与自检清单；本地跑 `npm run check && npm test` 即可。
+- **安全漏洞**：不要公开 issue，按 [SECURITY.md](.github/SECURITY.md) 私下报告。
+- **行为准则**：[CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md)。
 
 发布流程：推 `vX.Y.Z` tag → CI 校验并发布到 npm → 自动生成 GitHub Release → 重建 Discover 索引。
 维护者细节见 [docs/PUBLISHING.md](docs/PUBLISHING.md)。

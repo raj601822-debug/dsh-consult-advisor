@@ -1,6 +1,6 @@
 # Contributing to dsh-consult-advisor
 
-[English](CONTRIBUTING.md) · [简体中文](CONTRIBUTING.zh.md)
+[English](CONTRIBUTING.md) · [简体中文](../docs/CONTRIBUTING.zh.md)
 
 This is the DSH advisor-mode plugin: pair any two models as a main model plus an independent advisor that reads the whole conversation and only returns written advice. The codebase is small, but cross-vendor routing, redaction, contract observation, and UI hot updates regress easily, so read this page before contributing.
 
@@ -67,4 +67,4 @@ Just leave a comment on the issue to claim it; no assignment is needed.
 
 ## Code of conduct
 
-Participation means agreeing to the [Code of Conduct](CODE_OF_CONDUCT.md) ([简体中文](CODE_OF_CONDUCT.zh.md)).
+Participation means agreeing to the [Code of Conduct](CODE_OF_CONDUCT.md) ([简体中文](../docs/CODE_OF_CONDUCT.zh.md)).

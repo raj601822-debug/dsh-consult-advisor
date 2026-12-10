@@ -156,7 +156,7 @@ The advisor model receives your conversation content (redacted by default). Conf
 | `confirmBeforeSend` | `false` | When `true`, every send requires your confirmation preview |
 | `maxConversationBytes` | `120000` | Maximum bytes per outbound request |
 
-See [SECURITY.md](SECURITY.md) for details.
+See [SECURITY.md](.github/SECURITY.md) for details.
 
 ## Configuration reference
 
@@ -181,11 +181,11 @@ See [SECURITY.md](SECURITY.md) for details.
 Long-term usability needs more than one maintainer; contributions are welcome:
 
 - **Report bugs / request features**: open an [issue](https://github.com/raj601822-debug/dsh-consult-advisor/issues). Please discuss new features in an issue first to avoid wasted work.
-- **Pick up a task**: [CONTRIBUTING.md](CONTRIBUTING.md) lists good starting points (documentation translation, evaluation samples, provider adapters, UI polish, regression coverage).
+- **Pick up a task**: [CONTRIBUTING.md](.github/CONTRIBUTING.md) lists good starting points (documentation translation, evaluation samples, provider adapters, UI polish, regression coverage).
 - **Roadmap**: [docs/ROADMAP.md](docs/ROADMAP.md) lists what is next and what is explicitly out of scope; PRs are welcome there.
-- **Open a PR**: see the hard constraints and checklist in [CONTRIBUTING.md](CONTRIBUTING.md); run `npm run check && npm test` locally.
-- **Security issues**: do not open a public issue; report privately via [SECURITY.md](SECURITY.md).
-- **Code of conduct**: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+- **Open a PR**: see the hard constraints and checklist in [CONTRIBUTING.md](.github/CONTRIBUTING.md); run `npm run check && npm test` locally.
+- **Security issues**: do not open a public issue; report privately via [SECURITY.md](.github/SECURITY.md).
+- **Code of conduct**: [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md).
 
 Release flow: push a `vX.Y.Z` tag → CI validates and publishes to npm → a GitHub Release is generated automatically → the Discover index is rebuilt. Maintainer details are in [docs/PUBLISHING.md](docs/PUBLISHING.md) ([中文](docs/PUBLISHING.zh.md)).
 
