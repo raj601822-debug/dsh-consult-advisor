@@ -1,34 +1,36 @@
 # dsh-consult-advisor · DSH advisor mode
 
-> Pair any two models as a main model plus an independent advisor. The advisor reads the whole conversation and only returns written advice — **no tools, no read access, no execution rights**. The main model verifies and delivers the final result itself.
-
 [English](README.md) · [简体中文](README.zh.md)
-
-Aligned with [MiniMax Code advisor mode](https://code.minimax.cn/docs/code/agents/advisor) and extended to full-scenario consultation and proactive patrol.
 
 [![npm](https://img.shields.io/npm/v/dsh-consult-advisor?registry=https%3A%2F%2Fregistry.npmjs.org)](https://www.npmjs.com/package/dsh-consult-advisor)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![dsh](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.1%20%3C0.3.0--0-blue)](package.json)
 
-## Three entry points, one live config
+> **Give your main model an independent, read-only second opinion — with zero execution rights and silence by default.**
+> While your main model works, a second model reviews the full transcript and tool arguments at key checkpoints and before delivery. It only interrupts to trigger a rewrite when something actually needs fixing (`NO_CONCERNS` stays silent). Aligned with [MiniMax Code advisor mode](https://code.minimax.cn/docs/code/agents/advisor) and extended to full-scenario consultation and proactive patrol.
 
-The settings page, the composer model menu, and `/advisor` all write the same configuration. They stay in sync and take effect immediately, without restarting the host.
+![dsh-consult-advisor overview](assets/preview.png)
 
-| MiniMax Code | This plugin | Where it lives |
-|---|---|---|
-| Settings → **Advisor (Beta)** global switch | Settings → Advisor section (switch, model, reasoning effort, three strategies, scope, test response) | `client.js` registers `settings.section` |
-| Composer model menu → Advisor → pick a model | Composer toolbar Advisor capsule + floating control popover (switch, model picker, reasoning effort, mode, scope, probe, session stats) | `client.js` registers `conversation.input.right` |
-| `/advisor` slash command | `/advisor`, `/advisor on|off|status|test|models|reset|provider/model` | `src/advisor-command.js` |
+| What you might worry about | How this plugin handles it |
+|---|---|
+| Touching files or running tools | **Zero execution rights**: no tools, no read/write access — returns written advice only |
+| Noisy interruptions every turn | **Silence-first**: final review passes silently on `NO_CONCERNS`; speaks up only on real issues |
+| Leaking local paths or secrets | **Redacted by default**: paths, emails, long IDs, and credentials are masked or blocked ([`src/outbound.js`](src/outbound.js)) |
+| Switching & device support | **Live config**: composer capsule, Settings, and `/advisor` stay in sync on Desktop and [DSH Go](#dsh-go-phone) |
 
-## Install
-
-### Option 1: npm (recommended)
+**30-second quick start:**
 
 ```bash
 dsh plugin --profile desktop add dsh-consult-advisor
 ```
 
-Then enable it on the **Plugins** page. Config is written to the profile's `cordis.patch.yml`:
+> Enable it in **Plugins**, then click the **Advisor capsule** in the composer to pick your advisor model. [More install options](#install) · [Three strategies](#three-collaboration-strategies) · [Three entry points](#three-entry-points-one-live-config) · [Data & privacy](#data-and-privacy)
+
+## Install
+
+### Option 1: npm (recommended)
+
+Enable it in **Plugins** or configure it directly in your profile's `cordis.patch.yml`:
 
 ```yaml
 - id: consult-advisor
@@ -59,6 +61,16 @@ https://raj601822-debug.github.io/dsh-consult-advisor/index.json
 In DSH: **Plugins → Experimental plugins → Custom plugin market**, turn the switch on, then go to **Discover → Add index source** and paste the URL above.
 
 Community indexes are also being updated: [Open Plugin Market](https://dshopen.org/en/), [DSH Marketplace](https://dshmarketplace.dev/) (auto-listed via the `dsh-plugin` topic), and [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin).
+
+## Three entry points, one live config
+
+The settings page, the composer model menu, and `/advisor` all write the same configuration. They stay in sync and take effect immediately, without restarting the host.
+
+| MiniMax Code | This plugin | Where it lives |
+|---|---|---|
+| Settings → **Advisor (Beta)** global switch | Settings → Advisor section (switch, model, reasoning effort, three strategies, scope, test response) | `client.js` registers `settings.section` |
+| Composer model menu → Advisor → pick a model | Composer toolbar Advisor capsule + floating control popover (switch, model picker, reasoning effort, mode, scope, probe, session stats) | `client.js` registers `conversation.input.right` |
+| `/advisor` slash command | `/advisor`, `/advisor on|off|status|test|models|reset|provider/model` | `src/advisor-command.js` |
 
 ## Three collaboration strategies
 

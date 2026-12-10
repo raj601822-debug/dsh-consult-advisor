@@ -2,33 +2,35 @@
 
 [English](README.md) · [简体中文](README.zh.md)
 
-> 把任意两个模型组成「主力 + 顾问」搭档。顾问只读完整对话、只给书面建议，**没有工具、没有读取权、没有执行权**；主模型自行核验并完成最终交付。
-
-对齐 [MiniMax Code 顾问模式](https://code.minimax.cn/docs/code/agents/advisor)，并扩展到全场景会诊与主动巡检。
-
 [![npm](https://img.shields.io/npm/v/dsh-consult-advisor?registry=https%3A%2F%2Fregistry.npmjs.org)](https://www.npmjs.com/package/dsh-consult-advisor)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![dsh](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.1%20%3C0.3.0--0-blue)](package.json)
 
-## 三条入口，同一份活配置
+> **给你的主模型配一位只读、零权限、关键时刻才开口的独立顾问。**
+> 主模型干活时，第二模型会在卡壳节点与交付前悄悄复核完整对话和工具参数；真有硬伤才打回重写，没问题（`NO_CONCERNS`）绝不打扰。对齐 [MiniMax Code 顾问模式](https://code.minimax.cn/docs/code/agents/advisor)，并扩展至全场景会诊与主动巡检。
 
-设置页、输入框模型菜单、`/advisor` 写的是同一份配置，永远同步，改完立即生效，无需重启宿主。
+![dsh-consult-advisor 概览](assets/preview.zh.png)
 
-| MiniMax Code | 本插件 | 落地位置 |
-|---|---|---|
-| 设置 → **顾问 (Beta)** 全局开关 | 设置页「顾问」小节（开关、模型、推理强度、三档策略、生效范围、测试应答） | `client.js` 注册 `settings.section` |
-| 输入框模型菜单 → 顾问 → 选模型 | 对话框底部「顾问」胶囊 + 悬浮控制面板（一键开关、分组搜索选模型、推理强度、协作模式、生效范围、测活、本会话统计） | `client.js` 注册 `conversation.input.right` |
-| `/advisor` 斜杠命令 | `/advisor`、`/advisor on\|off\|status\|test\|models\|reset\|provider/model` | `src/advisor-command.js` |
+| 担心什么 | 本插件怎么做 |
+|---|---|
+| 乱改文件 / 越权操作 | **零执行权**：顾问没有工具、没有读写权，只返回书面建议，最终由主模型核验交付 |
+| 频繁插嘴打断节奏 | **静默优先**：交付前复核默认静默放行，仅在发现必改项或证据冲突时介入 |
+| 对话与密钥外泄风险 | **外发默认脱敏**：路径、邮箱、长编号与高置信凭据自动打码或拦截（见 [`src/outbound.js`](src/outbound.js)） |
+| 开关与设备支持 | **免重启切换**：胶囊 / 设置页 / `/advisor` 同步生效；支持 DSH 桌面端与 [DSH Go 手机端](#dsh-go-手机端) |
 
-## 安装
-
-### 方式一：npm（推荐）
+**30 秒上手：**
 
 ```bash
 dsh plugin --profile desktop add dsh-consult-advisor
 ```
 
-装完在 **插件** 页里启用，配置项写在 profile 的 `cordis.patch.yml` 里：
+> 装完在 **插件** 页启用，然后点输入框底部的 **「顾问」胶囊** 选好第二模型即可开用。[其他安装方式](#安装) · [三档协作模式](#三档协作模式) · [三条同步入口](#三条入口同一份活配置) · [数据与隐私](#数据与隐私)
+
+## 安装
+
+### 方式一：npm（推荐）
+
+在 Profile 的 `cordis.patch.yml` 中启用并配置（或装完后直接在设置页 / 胶囊面板里填写）：
 
 ```yaml
 - id: consult-advisor
@@ -61,6 +63,16 @@ https://raj601822-debug.github.io/dsh-consult-advisor/index.json
 社区索引同样在收录中：[开放插件市场](https://dshopen.org/zh/)（收录申请已提交）、
 [DSH Marketplace](https://dshmarketplace.dev/zh/)（按 `dsh-plugin` topic 自动收录，npm 包发布后出现在列表里）、
 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)（收录 PR 已提交）。
+
+## 三条入口，同一份活配置
+
+设置页、输入框模型菜单、`/advisor` 写的是同一份配置，永远同步，改完立即生效，无需重启宿主。
+
+| MiniMax Code | 本插件 | 落地位置 |
+|---|---|---|
+| 设置 → **顾问 (Beta)** 全局开关 | 设置页「顾问」小节（开关、模型、推理强度、三档策略、生效范围、测试应答） | `client.js` 注册 `settings.section` |
+| 输入框模型菜单 → 顾问 → 选模型 | 对话框底部「顾问」胶囊 + 悬浮控制面板（一键开关、分组搜索选模型、推理强度、协作模式、生效范围、测活、本会话统计） | `client.js` 注册 `conversation.input.right` |
+| `/advisor` 斜杠命令 | `/advisor`、`/advisor on\|off\|status\|test\|models\|reset\|provider/model` | `src/advisor-command.js` |
 
 ## 三档协作模式
 
