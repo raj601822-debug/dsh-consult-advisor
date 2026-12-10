@@ -19,6 +19,7 @@ import { advisorCardView } from './dsh-go/views.js'
 import { parseAdvisorOutput } from './advisor-protocol.js'
 import { PHASES, isNativeTopLevel, isPilotPreset, isSameModel, resolvePresetId } from './config.js'
 import { CONFIRM_LABEL, payloadHash, requestConsent } from './consent.js'
+import { writeDiag } from './diag.js'
 import { prepareAdvisorOutbound, readSessionSnapshot, renderConversation } from './outbound.js'
 import { REVIEW_PROFILES } from './policy.js'
 import { scanHighConfidenceSecrets } from './redaction.js'
@@ -84,22 +85,6 @@ function sanitizeUsage(usage) {
     if (typeof value === 'number' && Number.isFinite(value)) out[field] = value
   }
   return out
-}
-
-/**
- * 只把诊断元数据写进诊断文件：绝不写正文，绝不进会话日志。
- * @param {string} tag 事件标签。
- * @param {object} data 结构化元数据。
- */
-async function writeDiag(tag, data) {
-  if (process.env.CONSULT_ADVISOR_DIAG !== '1') return
-  try {
-    const { appendFileSync } = await import('node:fs')
-    appendFileSync(
-      process.env.CONSULT_ADVISOR_DIAG_FILE ?? 'route-diag.log',
-      `${new Date().toISOString()} ${tag} ${JSON.stringify(data)}\n`,
-    )
-  } catch { /* 诊断失败不影响主流程 */ }
 }
 
 /**
@@ -358,8 +343,10 @@ export function createTool(
             proactive: false,
           })
           void writeDiag('route_failure', {
+            sessionId,
             route,
             status: response.status,
+            reason: response.reason,
             code,
             httpStatus: Number.isInteger(response.failure?.status) ? response.failure.status : undefined,
             ...response.observation === undefined ? {} : { observation: response.observation },

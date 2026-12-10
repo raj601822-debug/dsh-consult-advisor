@@ -27,7 +27,7 @@ import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, 
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { advisorOutcome, summarize } from './arms-metrics.mjs'
 
 const args = process.argv.slice(2)
 const arg = (name, fallback) => {
@@ -45,7 +45,9 @@ const PROFILE_DIR = join(process.env.DSH_HOME ?? join(process.env.USERPROFILE, '
 const TURN_BUDGET_MS = Number(arg('turn-budget', 1800000))
 const COOLDOWN_MS = Number(arg('cooldown', 8000))
 const REPS = Number(arg('reps', 1))
+const FLASH_EFFORT = arg('flash-effort', 'high')
 const ONLY_ARMS = arg('arms', '').split(',').map(s => s.trim()).filter(Boolean)
+const RESUME = args.includes('--resume')
 
 /**
  * 三条臂。每条臂固定「主模型 + 顾问开关 + patch overlay」。
@@ -64,7 +66,7 @@ const ARMS = [
     label: 'F0 纯 Flash',
     provider: 'workbuddy',
     model: 'deepseek-v4.1-flash',
-    effort: 'high',
+    effort: FLASH_EFFORT,
     advisor: false,
     patch: join(PROFILE_DIR, 'arms', 'arm-no-advisor.yml'),
     advisorHint: false,
@@ -74,10 +76,20 @@ const ARMS = [
     label: 'F1 Flash + 顾问',
     provider: 'workbuddy',
     model: 'deepseek-v4.1-flash',
-    effort: 'high',
+    effort: FLASH_EFFORT,
     advisor: true,
     patch: join(PROFILE_DIR, 'arms', 'arm-with-advisor.yml'),
     advisorHint: true,
+  },
+  {
+    id: 'flash-proactive',
+    label: 'F2 Flash + 定时巡检',
+    provider: 'workbuddy',
+    model: 'deepseek-v4.1-flash',
+    effort: FLASH_EFFORT,
+    advisor: true,
+    patch: join(PROFILE_DIR, 'arms', 'arm-proactive.yml'),
+    advisorHint: false,
   },
   {
     id: 'strong',
@@ -219,7 +231,7 @@ function bandOf(epochMs) {
  * @param {string} workspace 这一臂的临时工作区。
  * @returns {Promise<{rpc: Function, child: object, notifications: object[]}>} 客户端。
  */
-async function startHost(arm, workspace) {
+async function startHost(arm, workspace, diagFile) {
   const child = spawn(exe, ['--expose-internals', entry, '--profile', PROFILE, '--patch', arm.patch], {
     cwd: PROFILE_DIR,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -228,7 +240,7 @@ async function startHost(arm, workspace) {
       ELECTRON_RUN_AS_NODE: '1',
       DSH_PERMISSION_MODE: 'danger-full-access',
       CONSULT_ADVISOR_DIAG: '1',
-      CONSULT_ADVISOR_DIAG_FILE: resolve(REPO, 'evaluation', 'arms.route-diag.log').replace(/\\/g, '/'),
+      CONSULT_ADVISOR_DIAG_FILE: diagFile.replace(/\\/g, '/'),
     },
   })
 
@@ -301,8 +313,9 @@ async function startHost(arm, workspace) {
  * @returns {Promise<object>} 回合记录。
  */
 async function runArm(arm, task, workspace) {
-  const { rpc, child, notifications } = await startHost(arm, workspace)
   const sessionId = `arm-${task.id}-${arm.id}-${randomUUID().slice(0, 8)}`
+  const diagFile = join(tmpdir(), `${sessionId}.diag.log`)
+  const { rpc, child, notifications } = await startHost(arm, workspace, diagFile)
   const started = Date.now()
   let initError = null
   try {
@@ -324,16 +337,23 @@ async function runArm(arm, task, workspace) {
     if (ended) break
   }
 
-  // 主模型四桶（与宿主 tokenUsage 投影同口径：同一 turn/step 替换，retry 清槽）
-  const usage = foldUsage(notifications, sessionId)
-  const advisor = advisorOutcome(notifications, sessionId)
-  const assistantText = assistantTextOf(notifications, sessionId)
-  const toolCalls = toolCallsOf(notifications, sessionId)
-  const stuckNudges = stuckNudgesOf(notifications, sessionId)
-
   try { rpc('shutdown') } catch { /* already gone */ }
   await sleep(500)
   child.kill()
+
+  // 先关停子进程再读取、归档并清理临时 diag 文件，防止迟写（如 turn-stopping 末尾）在删文件之后落盘。
+  const diagText = existsSync(diagFile) ? readFileSync(diagFile, 'utf8') : ''
+  if (diagText !== '') {
+    try { appendFileSync(resolve(REPO, 'evaluation', 'arms.route-diag.log'), diagText) } catch { /* best effort */ }
+  }
+  try { rmSync(diagFile, { force: true }) } catch { /* best effort */ }
+
+  // 主模型四桶（与宿主 tokenUsage 投影同口径：同一 turn/step 替换，retry 清槽）
+  const usage = foldUsage(notifications, sessionId)
+  const advisor = advisorOutcome(notifications, sessionId, diagText)
+  const assistantText = assistantTextOf(notifications, sessionId)
+  const toolCalls = toolCallsOf(notifications, sessionId)
+  const stuckNudges = stuckNudgesOf(notifications, sessionId)
 
   const multiplier = multiplierOf(arm.model)
   const band = bandOf(started)
@@ -419,42 +439,6 @@ function foldUsage(notifications, sessionId) {
 
   const billedInputTokens = totals.uncachedInputTokens + totals.cacheReadTokens + totals.cacheWriteTokens
   return { ...totals, billedInputTokens, totalTokens: billedInputTokens + totals.outputTokens, calls }
-}
-
-/**
- * 顾问调用与用量。
- * @param {object[]} notifications 通知帧。
- * @param {string} sessionId 会话 id。
- * @returns {{calls: number, results: number, status: string|undefined, verdict: string|undefined, durationMs: number|undefined, usage: object|undefined}} 顾问统计。
- */
-function advisorOutcome(notifications, sessionId) {
-  const callIds = new Set()
-  let results = 0
-  let status
-  let verdict
-  let usage
-  for (const frame of notifications) {
-    if (frame.method !== 'session.event' || frame.params?.sessionId !== sessionId) continue
-    const event = frame.params.event
-    if (event.type === 'tool/call' && event.data?.name === 'consult_advisor') {
-      callIds.add(event.data.callId)
-    }
-    if (event.type === 'tool/result') {
-      const callId = event.data?.message?.source?.callId
-      if (typeof callId !== 'string' || !callIds.has(callId)) continue
-      results += 1
-      const text = (event.data?.message?.content ?? []).map(b => b.text ?? '').join('')
-      try {
-        const parsed = JSON.parse(text)
-        if (typeof parsed?.status === 'string' && status === undefined) {
-          status = parsed.status
-          verdict = parsed.verdict
-          usage = parsed.usage
-        }
-      } catch { /* 散文结果：不解析 */ }
-    }
-  }
-  return { calls: callIds.size, results, status, verdict, durationMs: undefined, usage }
 }
 
 /**
@@ -565,9 +549,25 @@ async function main() {
     }
   }
 
+  const existingRecords = []
+  const doneKeys = new Set()
+  if (RESUME && existsSync(OUT_PATH)) {
+    for (const line of readFileSync(OUT_PATH, 'utf8').split(/\r?\n/)) {
+      if (!line.trim()) continue
+      const row = JSON.parse(line)
+      existingRecords.push(row)
+      doneKeys.add(`${row.task}::${row.arm}::${row.rep}`)
+    }
+  }
+
   const records = []
   for (const [index, step] of plan.entries()) {
     const { task, arm, rep } = step
+    const key = `${task.id}::${arm.id}::${rep + 1}`
+    if (doneKeys.has(key)) {
+      console.log(`\n=== [${index + 1}/${plan.length}] ${task.id} × ${arm.id} (${arm.label}) rep=${rep + 1}/${REPS} [已存在，跳过] ===`)
+      continue
+    }
     console.log(`\n=== [${index + 1}/${plan.length}] ${task.id} × ${arm.id} (${arm.label}) rep=${rep + 1}/${REPS} ===`)
     const workspace = mkdtempSync(join(tmpdir(), `arm-${task.id}-${arm.id}-`))
     cpSync(task.dir, workspace, { recursive: true })
@@ -577,7 +577,7 @@ async function main() {
       run = await runArm(arm, task, workspace)
     } catch (error) {
       console.error(`  arm failed: ${String(error)}`)
-      run = { sessionId: '', turnEnded: false, initError: String(error), durationMs: 0, usage: null, costCny: undefined, advisor: { calls: 0, results: 0 }, toolCalls: { names: [], count: 0 }, assistantText: '' }
+      run = { sessionId: '', turnEnded: false, initError: String(error), durationMs: 0, usage: null, costCny: undefined, advisor: { calls: 0, results: 0, initiated: 0, contractDropped: 0, gateBlocked: 0, failed: 0, delivered: 0, noConcerns: 0 }, toolCalls: { names: [], count: 0 }, assistantText: '' }
     }
 
     const graded = await grade(task.id, workspace)
@@ -592,6 +592,7 @@ async function main() {
       rep: rep + 1,
       provider: arm.provider,
       model: arm.model,
+      effort: arm.effort,
       advisorArm: arm.advisor,
       ...run,
       grade: {
@@ -605,7 +606,7 @@ async function main() {
     records.push(record)
     appendFileSync(OUT_PATH, JSON.stringify(record) + '\n')
 
-    console.log(`  turnEnded=${run.turnEnded} advisorCalls=${run.advisor?.calls ?? 0} tools=${run.toolCalls?.count ?? 0}`)
+    console.log(`  turnEnded=${run.turnEnded} advisor(init=${run.advisor?.initiated ?? 0}, ok=${run.advisor?.delivered ?? 0}, drop=${run.advisor?.contractDropped ?? 0}, gate=${run.advisor?.gateBlocked ?? 0}, nc=${run.advisor?.noConcerns ?? 0}) tools=${run.toolCalls?.count ?? 0}`)
     console.log(`  tokens=${run.usage?.totalTokens ?? 'n/a'} cost=${run.costCny?.toFixed(4) ?? 'n/a'} CNY (${run.band ?? '-'}) duration=${Math.round((run.durationMs ?? 0) / 1000)}s`)
     console.log(`  GRADE: ${record.grade.passed ? 'PASS' : 'FAIL'}${truncated ? ' (回合被预算截断，不计通过)' : ''}`)
     if (!graded.passed) console.log(graded.output.split('\n').filter(l => l.startsWith('FAIL')).join('\n'))
@@ -614,7 +615,8 @@ async function main() {
     if (index + 1 < plan.length && COOLDOWN_MS > 0) await sleep(COOLDOWN_MS)
   }
 
-  const summary = summarize(records)
+  const allRecords = [...existingRecords, ...records]
+  const summary = summarize(allRecords)
   writeFileSync(OUT_PATH.replace(/\.jsonl$/, '.summary.json'), JSON.stringify(summary, null, 2))
   console.log('\n================ SUMMARY ================')
   console.table(summary.rows)
@@ -622,114 +624,11 @@ async function main() {
   console.table(Object.entries(summary.byTask).map(([task, entry]) => ({
     task,
     F0: entry.flash === undefined ? '-' : `${entry.flash.passRate * 100}% (${entry.flash.n}) ${entry.flash.costCny.toFixed(4)}CNY`,
-    F1: entry['flash-advisor'] === undefined ? '-' : `${entry['flash-advisor'].passRate * 100}% (${entry['flash-advisor'].n}) ${entry['flash-advisor'].costCny.toFixed(4)}CNY adv=${entry['flash-advisor'].advisorCalls}`,
+    F1: entry['flash-advisor'] === undefined ? '-' : `${entry['flash-advisor'].passRate * 100}% (${entry['flash-advisor'].n}) ${entry['flash-advisor'].costCny.toFixed(4)}CNY adv=${entry['flash-advisor'].advisor?.initiated ?? 0}/${entry['flash-advisor'].advisor?.delivered ?? 0}`,
+    F2: entry['flash-proactive'] === undefined ? '-' : `${entry['flash-proactive'].passRate * 100}% (${entry['flash-proactive'].n}) ${entry['flash-proactive'].costCny.toFixed(4)}CNY adv=${entry['flash-proactive'].advisor?.initiated ?? 0}/${entry['flash-proactive'].advisor?.delivered ?? 0}`,
     S0: entry.strong === undefined ? '-' : `${entry.strong.passRate * 100}% (${entry.strong.n}) ${entry.strong.costCny.toFixed(4)}CNY`,
   })))
   console.log(JSON.stringify(summary.verdict, null, 2))
-}
-
-/**
- * 汇总成本与质量。
- * @param {object[]} records 记录。
- * @returns {object} 汇总。
- */
-function summarize(records) {
-  const rows = []
-  for (const record of records) {
-    rows.push({
-      task: record.task,
-      arm: record.arm,
-      rep: record.rep ?? 1,
-      model: record.model,
-      pass: record.grade.passed,
-      advisorCalls: record.advisor?.calls ?? 0,
-      calls: record.usage?.calls ?? 0,
-      uncachedIn: record.usage?.uncachedInputTokens ?? 0,
-      cacheRead: record.usage?.cacheReadTokens ?? 0,
-      output: record.usage?.outputTokens ?? 0,
-      total: record.usage?.totalTokens ?? 0,
-      costCny: record.costCny ?? null,
-      seconds: Math.round((record.durationMs ?? 0) / 1000),
-    })
-  }
-  const costOf = (arm) => {
-    const list = records.filter(r => r.arm === arm)
-    if (list.length === 0) return undefined
-    const total = list.reduce((s, r) => s + (r.costCny ?? 0), 0)
-    return list.every(r => r.costCny === undefined) ? undefined : total
-  }
-  const tokensOf = (arm) => {
-    const list = records.filter(r => r.arm === arm)
-    if (list.length === 0) return undefined
-    return list.reduce((s, r) => s + (r.usage?.totalTokens ?? 0), 0)
-  }
-  const passRate = (arm) => {
-    const list = records.filter(r => r.arm === arm)
-    return list.length === 0 ? undefined : list.filter(r => r.grade.passed).length / list.length
-  }
-  const advisorCallsOf = (arm) => records.filter(r => r.arm === arm)
-    .reduce((s, r) => s + (r.advisor?.calls ?? 0), 0)
-  const truncatedOf = (arm) => records.filter(r => r.arm === arm && r.grade?.truncated === true).length
-
-  // 按任务分层的通过率与成本：任务难度不同时，合并统计会掩盖差异。
-  const byTask = {}
-  for (const task of [...new Set(records.map(r => r.task))]) {
-    const entry = {}
-    for (const arm of ['flash', 'flash-advisor', 'strong']) {
-      const list = records.filter(r => r.task === task && r.arm === arm)
-      if (list.length === 0) continue
-      entry[arm] = {
-        n: list.length,
-        passRate: list.filter(r => r.grade.passed).length / list.length,
-        costCny: list.reduce((s, r) => s + (r.costCny ?? 0), 0),
-        tokens: list.reduce((s, r) => s + (r.usage?.totalTokens ?? 0), 0),
-        advisorCalls: list.reduce((s, r) => s + (r.advisor?.calls ?? 0), 0),
-        meanSeconds: Math.round(list.reduce((s, r) => s + (r.durationMs ?? 0), 0) / list.length / 1000),
-      }
-    }
-    byTask[task] = entry
-  }
-
-  const flashCost = costOf('flash')
-  const advisorCost = costOf('flash-advisor')
-  const strongCost = costOf('strong')
-  const flashTokens = tokensOf('flash')
-  const advisorTokens = tokensOf('flash-advisor')
-  const strongTokens = tokensOf('strong')
-
-  // 盈亏平衡倍率：强模型单价是 flash 的多少倍时，F1 的总价才与 S0 持平？
-  // 公式：M × S0Tokens = F1Tokens（两侧同价目表同口径），顾问的配额成本不计钱。
-  const breakeven = advisorTokens !== undefined && strongTokens !== undefined && strongTokens > 0
-    ? advisorTokens / strongTokens
-    : undefined
-
-  return {
-    rows,
-    byTask,
-    verdict: {
-      passRate: { flash: passRate('flash'), flashAdvisor: passRate('flash-advisor'), strong: passRate('strong') },
-      costCny: { flash: flashCost, flashAdvisor: advisorCost, strong: strongCost },
-      tokens: { flash: flashTokens, flashAdvisor: advisorTokens, strong: strongTokens },
-      savingRateVsStrong: strongCost !== undefined && advisorCost !== undefined && strongCost > 0
-        ? 1 - advisorCost / strongCost : undefined,
-      breakevenMultiplierVsFlash: breakeven,
-      advisorCalls: {
-        flash: advisorCallsOf('flash'),
-        flashAdvisor: advisorCallsOf('flash-advisor'),
-        strong: advisorCallsOf('strong'),
-      },
-      truncatedRuns: {
-        flash: truncatedOf('flash'),
-        flashAdvisor: truncatedOf('flash-advisor'),
-        strong: truncatedOf('strong'),
-      },
-      notes: [
-        '顾问开销走 antigravity 订阅配额，不计入 CNY；它消耗的是配额桶而不是钱。',
-        '成本用宿主内置价目表（DSH 内置计费目录）按 run 时刻的高峰/谷档计价，与宿主自己的用量账本同口径。',
-        'F1 臂的 prompt 里有一句「可以用 consult_advisor 工具」；F0/S0 臂没有这句，且顾问工具本身不暴露。',
-      ],
-    },
-  }
 }
 
 main().catch(error => {

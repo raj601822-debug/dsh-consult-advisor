@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto'
 import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
 import { buildConversation } from './conversation.js'
 import { requestConsent } from './consent.js'
+import { writeDiag } from './diag.js'
 import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { parseReviewOutcome, REVIEW_NOTE_PROACTIVE } from './review.js'
 import { makePhaseSignal } from './runtime.js'
@@ -101,6 +102,7 @@ export function createProactivePreStep(deps) {
     // 进入巡检后立即清零步数计数：即使本次超时或上游失败，也不会在后续每一步死循环重试。
     runtime.resetProactiveSteps(agent.session, false)
     if (typeof sessionId === 'string') inFlightSessions.add(sessionId)
+    void writeDiag('proactive:start', { sessionId, step, route, everySteps })
 
     const inboxCancels = runtime.beginInboxWatch(agent)
     const supersession = signal ? AbortSignal.any([signal, inboxCancels.signal]) : inboxCancels.signal
@@ -133,7 +135,10 @@ export function createProactivePreStep(deps) {
         advisorMode: 'silent-review',
         note,
       })
-      if (outbound.blocked) return decision
+      if (outbound.blocked) {
+        void writeDiag('proactive:blocked', { sessionId, step, route, status: 'blocked_content', reason: 'conversation_contains_sensitive_content' })
+        return decision
+      }
       const { images, payloadText } = outbound
 
       if (config.confirmBeforeSend) {
@@ -150,7 +155,11 @@ export function createProactivePreStep(deps) {
             },
             previewText: payloadText,
           })
-          if (!consent.confirmed) return decision
+          if (!consent.confirmed) {
+            const blockStatus = consent.reason === 'confirmation_timeout' ? 'timeout' : 'not_confirmed'
+            void writeDiag('proactive:blocked', { sessionId, step, route, status: blockStatus, reason: consent.reason })
+            return decision
+          }
         } finally {
           confirmWindow.dispose()
         }
@@ -185,12 +194,14 @@ export function createProactivePreStep(deps) {
 
       const durationMs = Date.now() - startedAt
       if (supersession.aborted || response?.status !== 'ok') {
+        const failStatus = supersession.aborted ? 'cancelled' : (response?.status ?? 'unavailable')
         runtime.recordAdvisorCall?.(sessionId, {
-          status: supersession.aborted ? 'cancelled' : (response?.status ?? 'unavailable'),
+          status: failStatus,
           route,
           durationMs,
           proactive: true,
         })
+        void writeDiag('proactive:failed', { sessionId, step, route, status: failStatus, reason: response?.reason, durationMs })
         ctx.logger?.warn?.('consult-advisor: 定时巡检跳过（%s）', response?.reason ?? response?.status ?? 'cancelled')
         return decision
       }
@@ -202,6 +213,7 @@ export function createProactivePreStep(deps) {
           durationMs,
           proactive: true,
         })
+        void writeDiag('proactive:invalid', { sessionId, step, route, durationMs })
         return decision
       }
 
@@ -212,6 +224,15 @@ export function createProactivePreStep(deps) {
         durationMs,
         usage: response.usage,
         proactive: true,
+      })
+      void writeDiag('proactive:outcome', {
+        sessionId,
+        step,
+        route,
+        outcome: parsed.outcome,
+        durationMs,
+        adviceChars: parsed.outcome === 'advice' ? parsed.text.length : 0,
+        usage: response.usage ?? null,
       })
       runtime.resetProactiveSteps(agent.session, true)
       // 静默优先：顾问说 NO_CONCERNS 就不打扰主模型（上游审阅族的默认结局）。

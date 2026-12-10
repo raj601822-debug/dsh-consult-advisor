@@ -37,24 +37,9 @@ import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolve
 import { buildConversation } from './conversation.js'
 import { requestConsent } from './consent.js'
 import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
+import { writeDiag } from './diag.js'
 import { buildReviewAdviceText, buildReviewSummary, parseReviewOutcome, REVIEW_NOTE_FINAL } from './review.js'
 import { makePhaseSignal } from './runtime.js'
-
-/**
- * 只把诊断元数据写进诊断文件：绝不写正文，绝不进会话日志。
- * @param {string} tag 事件标签。
- * @param {object} data 结构化元数据。
- */
-async function writeDiag(tag, data) {
-  if (process.env.CONSULT_ADVISOR_DIAG !== '1') return
-  try {
-    const { appendFileSync } = await import('node:fs')
-    appendFileSync(
-      process.env.CONSULT_ADVISOR_DIAG_FILE ?? 'route-diag.log',
-      `${new Date().toISOString()} ${tag} ${JSON.stringify(data)}\n`,
-    )
-  } catch { /* 诊断失败不影响主流程 */ }
-}
 
 /** 收尾审阅注入主模型时的消息来源标识（与主动巡检同一来源，客户端只认这一种）。 */
 export const FINAL_REVIEW_SOURCE_KIND = 'plugin:consult-advisor'
@@ -199,6 +184,7 @@ export function createFinalReviewHook(deps) {
           finalReview: true,
           finalOutcome: 'blocked',
         })
+        void writeDiag('final-review:blocked', { sessionId, turn, status: 'blocked_content', reason: 'conversation_contains_sensitive_content' })
         return
       }
       const { payloadText, images } = outbound
@@ -223,12 +209,14 @@ export function createFinalReviewHook(deps) {
             previewText: payloadText,
           })
           if (!consent.confirmed) {
+            const blockStatus = consent.reason === 'confirmation_timeout' ? 'timeout' : 'not_confirmed'
             runtime.recordAdvisorCall?.(sessionId, {
-              status: consent.reason === 'confirmation_timeout' ? 'timeout' : 'not_confirmed',
+              status: blockStatus,
               route,
               finalReview: true,
               finalOutcome: 'not_confirmed',
             })
+            void writeDiag('final-review:blocked', { sessionId, turn, status: blockStatus, reason: consent.reason })
             return
           }
         }
@@ -265,7 +253,7 @@ export function createFinalReviewHook(deps) {
             finalReview: true,
             finalOutcome: 'failed',
           })
-          void writeDiag('final-review:failed', { sessionId, turn, status: response.status, durationMs })
+          void writeDiag('final-review:failed', { sessionId, turn, status: response.status, reason: response.reason, durationMs })
           return
         }
         const parsed = parseReviewOutcome(response.text)
