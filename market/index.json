@@ -49,10 +49,19 @@
           "deepseek-harness",
           "dsh",
           "dsh-plugin",
+          "dsh-go",
           "advisor",
+          "consult-advisor",
           "review",
+          "code-review",
+          "peer-review",
+          "final-review",
           "multi-model",
-          "second-opinion"
+          "second-opinion",
+          "read-only",
+          "redaction",
+          "privacy",
+          "slash-command"
         ],
         "labels": [
           "read-only"
@@ -61,11 +70,10 @@
       "versions": [
         {
           "version": "0.6.2",
-          "publishTimestamp": 1796897433,
+          "publishTimestamp": 1796897720,
           "source": {
-            "type": "git",
-            "url": "https://github.com/raj601822-debug/dsh-consult-advisor.git",
-            "commit": "9b84404ddd3342553dc41eb94cc45bfd4b31d8ec"
+            "type": "npm",
+            "registry": "https://registry.npmjs.org/"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.1 <0.3.0-0"

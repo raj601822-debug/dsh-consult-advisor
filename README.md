@@ -24,7 +24,20 @@
 dsh plugin --profile desktop add dsh-consult-advisor
 ```
 
-> Enable it in **Plugins**, then click the **Advisor capsule** in the composer to pick your advisor model. [More install options](#install) · [Three strategies](#three-collaboration-strategies) · [Three entry points](#three-entry-points-one-live-config) · [Data & privacy](#data-and-privacy)
+> Enable it in **Plugins**, then click the **Advisor capsule** in the composer to pick your advisor model.
+> Jump to: [Discover Market](#option-3-discover-plugin-market) · [Three Strategies](#three-collaboration-strategies) · [Three Entry Points](#three-entry-points-one-live-config) · [Core Features](#core-features) · [DSH Go (Phone)](#dsh-go-phone) · [Data & Privacy](#data-and-privacy) · [Config Reference](#configuration-reference) · [Design](docs/DESIGN.md) · [Roadmap](docs/ROADMAP.md)
+
+## Quick directory & use cases
+
+| What you need | Recommended mode / control | Jump to |
+|---|---|---|
+| **Code review & debugging dead-ends** | `minimax` (checkpoint) or `breakthrough` (hard-case) | [Three collaboration strategies](#three-collaboration-strategies) |
+| **Paper verification, slide structure & trade-offs** | `breakthrough` + pre-delivery `finalReview` | [Three collaboration strategies](#three-collaboration-strategies) |
+| **Hands-off periodic patrol on long runs** | `proactive` (hides tool, checks every N steps) | [Three collaboration strategies](#three-collaboration-strategies) |
+| **Attach an advisor only to selected main models** | `scope: selected` + `mainModels` filter | [Configuration reference](#configuration-reference) |
+| **Toggle, probe routes, or list host models via CLI** | `/advisor` (`on\|off\|status\|test\|models\|reset`) | [Three entry points](#three-entry-points-one-live-config) |
+| **Use across Desktop & mobile** | Composer capsule / Settings + DSH Go cards & pickers | [DSH Go (phone)](#dsh-go-phone) |
+| **Outbound redaction, secret blocking & preview** | `redactBeforeSend` / `secretPolicy` / `confirmBeforeSend` | [Data and privacy](#data-and-privacy) |
 
 ## Install
 
