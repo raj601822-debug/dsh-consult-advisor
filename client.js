@@ -84,6 +84,9 @@ window.__ModuleLoader__.load({
         statsFailLabel: '失败',
         statsProactiveLabel: '巡检',
         statsSessionsLabel: '会话',
+        statsFinalReview: '交付前审阅',
+        statsFinalAdviceLabel: '有建议',
+        statsFinalSilentLabel: '无需改',
         allProviders: '全部',
         searchPlaceholder: '搜索顾问模型…',
         searchEmpty: '没有匹配的模型。',
@@ -206,6 +209,9 @@ window.__ModuleLoader__.load({
         statsFailLabel: 'failed',
         statsProactiveLabel: 'patrol',
         statsSessionsLabel: 'sessions',
+        statsFinalReview: 'Final review',
+        statsFinalAdviceLabel: 'advice',
+        statsFinalSilentLabel: 'silent',
         allProviders: 'All',
         searchPlaceholder: 'Search advisor models…',
         searchEmpty: 'No matching models.',
@@ -985,6 +991,13 @@ window.__ModuleLoader__.load({
           if ((g.mainCacheReadTokens || 0) > 0) mainSubParts.push('cache ' + g.mainCacheReadTokens)
         }
 
+        var finalCalls = g.finalReviewCalls || 0
+        var finalSubParts = []
+        if (finalCalls > 0) {
+          finalSubParts.push((g.finalReviewAdvices || 0) + ' ' + t.statsFinalAdviceLabel)
+          if ((g.finalReviewNoConcerns || 0) > 0) finalSubParts.push(g.finalReviewNoConcerns + ' ' + t.statsFinalSilentLabel)
+        }
+
         return h('div', { className: 'ca-statsGrid', 'data-stats-status': 'ready' },
           h('div', { className: 'ca-statTile' },
             h('div', { className: 'ca-statLabel' }, t.statsCalls),
@@ -1002,6 +1015,10 @@ window.__ModuleLoader__.load({
             h('div', { className: 'ca-statLabel' }, t.statsMainTokens),
             h('div', { className: 'ca-statValue' }, mainValue),
             mainSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, mainSubParts.join(' · ')) : null),
+          h('div', { className: 'ca-statTile' },
+            h('div', { className: 'ca-statLabel' }, t.statsFinalReview),
+            h('div', { className: 'ca-statValue' }, String(finalCalls)),
+            finalSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, finalSubParts.join(' · ')) : null),
           h('div', { className: 'ca-statTile' },
             h('div', { className: 'ca-statLabel' }, t.statsLast),
             h('div', { className: 'ca-statValue' }, lastParts.join(' · ')),

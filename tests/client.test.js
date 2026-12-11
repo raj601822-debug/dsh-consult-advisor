@@ -917,6 +917,9 @@ test('设置页本次运行统计面板支持按需加载、刷新与降级，�
         okCalls: 2,
         failedCalls: 1,
         proactiveCalls: 1,
+        finalReviewCalls: 2,
+        finalReviewAdvices: 1,
+        finalReviewNoConcerns: 1,
         totalDurationMs: 45000,
         inputTokens: 4200,
         outputTokens: 680,
@@ -940,6 +943,8 @@ test('设置页本次运行统计面板支持按需加载、刷新与降级，�
   assert.ok(gridText.includes('15.0s'))
   assert.ok(gridText.includes('4200 / 680'))
   assert.ok(gridText.includes('custom-gpt/gpt-6.2-sol'))
+  assert.ok(gridText.includes('交付前审阅'))
+  assert.ok(gridText.includes('1 有建议'))
 
   // 端点 404 时温和降级
   nextStats = { status: 404, body: {} }

@@ -294,145 +294,327 @@ export function advisorPanelData(config, stats, globalStats) {
   }
 }
 
-/** DSH Go 每个 options 组件协议上限为 8 项，分页时为翻页项留出槽位。 */
-const MAX_OPTIONS_PER_BLOCK = 8
+/** DSH Go 每个 list 组件的协议条目上限为 50 项。 */
+const MAX_LIST_ITEMS = 50
 
 /**
- * 把超过 8 项的选项列表分页（保证始终 ≤ 8 项，不触发 App 截断告警）。
- * @param {Array<object>} all 全部选项。
- * @param {number} rawPage 请求页码（从 0 起）。
- * @param {string} prevValue 上一页 sentinel value。
- * @param {string} nextValue 下一页 sentinel value。
- * @returns {{items: Array<object>, page: number, totalPages: number}} 当前页结果。
+ * 精简服务商展示名：去掉尾部冗余括号说明，不再额外拼接 `(providerId)`。
+ * 若去掉括号后过短，则保留原展示名。
+ *
+ * @param {object|undefined} group 宿主模型目录分组。
+ * @param {string} [fallbackId=''] 回退的 provider id。
+ * @returns {string} 精简后的服务商展示名。
  */
-function paginateOptions(all, rawPage, prevValue, nextValue) {
-  if (all.length <= MAX_OPTIONS_PER_BLOCK) {
-    return { items: all, page: 0, totalPages: 1 }
-  }
-  const pageSize = MAX_OPTIONS_PER_BLOCK - 2
-  const totalPages = Math.ceil(all.length / pageSize)
-  const page = Math.max(0, Math.min(totalPages - 1, Number.isInteger(rawPage) ? rawPage : 0))
-  const start = page * pageSize
-  const slice = all.slice(start, start + pageSize)
-  const items = []
-  if (page > 0) {
-    items.push({
-      label: `← 上一页（${page}/${totalPages}）`,
-      value: prevValue,
-    })
-  }
-  items.push(...slice)
-  if (page < totalPages - 1) {
-    items.push({
-      label: `下一页 →（${page + 2}/${totalPages}，共 ${all.length} 项）`,
-      value: nextValue,
-    })
-  }
-  return { items, page, totalPages }
+export function shortProviderName(group, fallbackId = '') {
+  const id = typeof group?.id === 'string' && group.id.trim().length > 0
+    ? group.id.trim()
+    : (typeof fallbackId === 'string' ? fallbackId.trim() : '')
+  const raw = typeof group?.name === 'string' && group.name.trim().length > 0
+    ? group.name.trim()
+    : id
+  if (raw === '') return ''
+  const stripped = raw.replace(/\s*[（(][^()（）]{1,80}[）)]\s*$/u, '').trim()
+  return stripped.length >= 2 ? stripped : raw
 }
 
 /**
- * 构建「顾问模型」面板的视图：列出宿主当前支持的全部 provider/model 供点选（支持翻页）。
+ * 精简模型展示名：优先展示干净的模型名称，不再拼接 `· modelId`。
  *
- * @param {{enabled: boolean, strategy: string, provider: string, model: string}} config 当前配置。
+ * @param {object|undefined} model 宿主模型条目。
+ * @param {string} [fallbackId=''] 回退的 model id。
+ * @returns {string} 精简后的模型展示名。
+ */
+export function shortModelName(model, fallbackId = '') {
+  const id = typeof model?.id === 'string' && model.id.trim().length > 0
+    ? model.id.trim()
+    : (typeof fallbackId === 'string' ? fallbackId.trim() : '')
+  const raw = typeof model?.name === 'string' && model.name.trim().length > 0
+    ? model.name.trim()
+    : id
+  if (raw === '') return ''
+  if (id !== '' && raw !== id) {
+    const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const stripped = raw.replace(new RegExp(`\\s*[（(]${escapedId}[）)]\\s*$`, 'i'), '').trim()
+    if (stripped.length >= 2) return stripped
+  }
+  return raw
+}
+
+/**
+ * 把列表裁剪到协议上限（保留当前选中项，避免触发截断告警）。
+ * @param {Array<object>} items 原始条目。
+ * @param {number} selectedIndex 当前选中项下标（不存在时传 -1）。
+ * @returns {{items: Array<object>, clipped: boolean}} 裁剪后的条目与是否裁剪标记。
+ */
+function clipListItems(items, selectedIndex) {
+  if (items.length <= MAX_LIST_ITEMS) return { items, clipped: false }
+  const sliced = items.slice(0, MAX_LIST_ITEMS)
+  if (selectedIndex >= MAX_LIST_ITEMS && selectedIndex < items.length) {
+    sliced[MAX_LIST_ITEMS - 1] = items[selectedIndex]
+  }
+  return { items: sliced, clipped: true }
+}
+
+/**
+ * 构建「顾问模型」面板的视图（主屏 + 下级服务/模型目录钻取）。
+ *
+ * - `step === 'home'`（默认）：单屏清爽布局，包含状态摘要与双开关分组卡、
+ *   「选择服务 / 选择模型」下级目录入口卡、以及 2×3 规整 `segmented` 思考深度。
+ * - `step === 'providers'`：下级目录——单列服务商列表（保留所有服务含 0 模型项）。
+ * - `step === 'models'`：下级目录——当前服务下的单列模型列表。
+ *
+ * @param {{enabled: boolean, finalReview?: boolean, reasoningEffort?: string, strategy: string, provider: string, model: string}} config 当前配置。
  * @param {Array<object>} groups 宿主模型目录分组。
- * @param {{providerPage?: number, modelPage?: number}} [paging] 分页状态。
+ * @param {{step?: 'home'|'providers'|'models'}} [options] 面板视图导航状态。
  * @returns {object} 视图树。
  */
-export function advisorModelPickerView(config, groups, paging = {}) {
+export function advisorModelPickerView(config, groups, options = {}) {
   const list = Array.isArray(groups) ? groups : []
-  const currentRoute = config.provider === '' || config.model === '' ? '' : `${config.provider}/${config.model}`
-  const children = []
+  const step = options?.step === 'providers' || options?.step === 'models' ? options.step : 'home'
+  const finalReviewOn = config.finalReview !== false
+  const effortValue = typeof config.reasoningEffort === 'string' && config.reasoningEffort.length > 0
+    ? config.reasoningEffort
+    : '__default__'
 
-  children.push({
-    type: 'keyValue',
-    items: [
-      ['顾问开关', config.enabled ? '开' : '关'],
-      ['当前顾问模型', currentRoute === '' ? '（未设置）' : currentRoute],
-    ],
-  })
+  const validGroups = list.filter(group => group !== null && typeof group === 'object' && typeof group.id === 'string' && group.id.trim() !== '')
+  const currentGroup = validGroups.find(group => group.id === config.provider)
+  const currentModels = Array.isArray(currentGroup?.models)
+    ? currentGroup.models.filter(model => model !== null && typeof model === 'object' && typeof model.id === 'string' && model.id.trim() !== '')
+    : []
+  const currentModelObj = currentModels.find(model => model.id === config.model)
 
-  if (list.length === 0) {
+  const currentProviderLabel = config.provider === ''
+    ? ''
+    : shortProviderName(currentGroup, config.provider)
+  const currentModelLabel = config.model === ''
+    ? ''
+    : shortModelName(currentModelObj, config.model)
+
+  if (step === 'providers') {
+    const children = [
+      {
+        type: 'actions',
+        items: [{ label: '← 返回', action: 'go-home', style: 'plain' }],
+      },
+      {
+        type: 'row',
+        style: { gap: 'S' },
+        children: [
+          { type: 'text', text: '选择服务', style: { size: 'subtitle', weight: 'semibold' } },
+          { type: 'badge', text: `${validGroups.length} 个`, tone: 'muted' },
+        ],
+      },
+    ]
+
+    if (validGroups.length === 0) {
+      children.push({
+        type: 'emptyState',
+        title: '暂无可用服务',
+        message: '当前宿主未提供模型目录（ctx.llm 未暴露 listProviders / listModels）。',
+        icon: 'server',
+        action: { label: '返回', action: 'go-home' },
+      })
+      return { type: 'stack', v: 2, accent: 'app', title: '选择服务', style: { gap: 'S' }, children }
+    }
+
+    const nameCounts = new Map()
+    for (const group of validGroups) {
+      const label = shortProviderName(group, group.id)
+      nameCounts.set(label, (nameCounts.get(label) ?? 0) + 1)
+    }
+
+    let selectedIndex = -1
+    const providerItems = validGroups.map((group, idx) => {
+      const providerId = group.id
+      const label = shortProviderName(group, providerId)
+      const models = Array.isArray(group.models) ? group.models : []
+      const isCurrent = providerId === config.provider
+      if (isCurrent) selectedIndex = idx
+      const duplicate = (nameCounts.get(label) ?? 0) > 1
+      return {
+        title: label,
+        ...(duplicate && label !== providerId ? { subtitle: providerId } : {}),
+        trailing: isCurrent ? `当前 · ${models.length} 个` : `${models.length} 个`,
+        ...(isCurrent ? { icon: 'check', tone: 'good' } : {}),
+        action: { id: 'advisor-provider', args: { value: providerId } },
+      }
+    })
+
+    const { items, clipped } = clipListItems(providerItems, selectedIndex)
     children.push({
-      type: 'text',
-      text: '这个宿主没有可用的模型目录（ctx.llm 未提供 listProviders / listModels）。',
-      tone: 'warn',
+      type: 'stack',
+      style: { card: 'surface', padding: 'S' },
+      children: [{ type: 'list', items }],
     })
-    return { type: 'stack', title: '选择顾问模型', children }
-  }
-
-  const allProviderOptions = []
-  const allModelOptions = []
-  for (const group of list) {
-    if (group === null || typeof group !== 'object') continue
-    const providerId = typeof group.id === 'string' ? group.id : ''
-    if (providerId === '') continue
-    const providerName = typeof group.name === 'string' && group.name.length > 0 ? group.name : providerId
-    const models = Array.isArray(group.models) ? group.models : []
-    allProviderOptions.push({
-      label: `${providerName}（${providerId}）`,
-      description: `${models.length} 个模型`,
-      value: providerId,
-    })
-    if (providerId !== config.provider) continue
-    for (const model of models) {
-      const modelId = typeof model?.id === 'string' ? model.id : ''
-      if (modelId === '') continue
-      const modelName = typeof model?.name === 'string' && model.name.length > 0 ? model.name : modelId
-      allModelOptions.push({
-        label: modelName === modelId ? modelId : `${modelName}（${modelId}）`,
-        description: typeof model?.description === 'string' ? model.description : undefined,
-        value: modelId,
+    if (clipped) {
+      children.push({
+        type: 'text',
+        text: `已展示前 ${MAX_LIST_ITEMS} 个服务，其余请在官方网页版选择。`,
+        tone: 'muted',
+        style: { size: 'caption', maxLines: 1 },
       })
     }
+    return { type: 'stack', v: 2, accent: 'app', title: '选择服务', style: { gap: 'S' }, children }
   }
 
-  const providerPage = paginateOptions(allProviderOptions, paging.providerPage ?? 0, '__prov_prev__', '__prov_next__')
-  const modelPage = paginateOptions(allModelOptions, paging.modelPage ?? 0, '__model_prev__', '__model_next__')
+  if (step === 'models') {
+    const headerTitle = currentProviderLabel || '选择模型'
+    const children = [
+      {
+        type: 'actions',
+        items: [
+          { label: '← 返回', action: 'go-home', style: 'plain' },
+          { label: '切换服务', icon: 'server', action: 'open-providers', style: 'plain' },
+        ],
+      },
+      {
+        type: 'row',
+        style: { gap: 'S' },
+        children: [
+          { type: 'text', text: headerTitle, style: { size: 'subtitle', weight: 'semibold', maxLines: 1 } },
+          { type: 'badge', text: `${currentModels.length} 个模型`, tone: 'muted' },
+        ],
+      },
+    ]
 
-  if (providerPage.items.length > 0) {
-    children.push({
-      type: 'text',
-      text: providerPage.totalPages > 1
-        ? `第一步：选择服务（第 ${providerPage.page + 1}/${providerPage.totalPages} 页）`
-        : '第一步：选择服务',
-      tone: 'muted',
+    if (config.provider === '' || currentModels.length === 0) {
+      children.push({
+        type: 'emptyState',
+        title: config.provider === '' ? '请先选择服务' : '暂无可用模型',
+        message: config.provider === ''
+          ? '先选择一个模型服务，再挑具体的顾问模型。'
+          : '当前服务下未发现可用模型，可切换其他服务。',
+        icon: 'model',
+        action: { label: '切换服务', action: 'open-providers' },
+      })
+      return { type: 'stack', v: 2, accent: 'app', title: '选择模型', style: { gap: 'S' }, children }
+    }
+
+    const nameCounts = new Map()
+    for (const model of currentModels) {
+      const label = shortModelName(model, model.id)
+      nameCounts.set(label, (nameCounts.get(label) ?? 0) + 1)
+    }
+
+    let selectedIndex = -1
+    const modelItems = currentModels.map((model, idx) => {
+      const modelId = model.id
+      const label = shortModelName(model, modelId)
+      const isCurrent = modelId === config.model
+      if (isCurrent) selectedIndex = idx
+      const duplicate = (nameCounts.get(label) ?? 0) > 1
+      return {
+        title: label,
+        ...(duplicate && label !== modelId ? { subtitle: modelId } : {}),
+        ...(isCurrent ? { trailing: '当前', icon: 'check', tone: 'good' } : {}),
+        action: { id: 'advisor-model', args: { value: modelId } },
+      }
     })
+
+    const { items, clipped } = clipListItems(modelItems, selectedIndex)
     children.push({
-      type: 'options',
-      id: 'advisor-provider',
-      options: providerPage.items,
-      ...(config.provider === '' ? {} : { selected: config.provider }),
+      type: 'stack',
+      style: { card: 'surface', padding: 'S' },
+      children: [{ type: 'list', items }],
+    })
+    if (clipped) {
+      children.push({
+        type: 'text',
+        text: `已展示前 ${MAX_LIST_ITEMS} 个模型，其余请在官方网页版选择。`,
+        tone: 'muted',
+        style: { size: 'caption', maxLines: 1 },
+      })
+    }
+    return { type: 'stack', v: 2, accent: 'app', title: '选择模型', style: { gap: 'S' }, children }
+  }
+
+  // 主屏（step === 'home'）——全屏 page 视图，去套娃、去硬分割线、极简分组。
+  const children = [
+    {
+      type: 'stack',
+      style: { card: 'surface', padding: 'M', gap: 'M' },
+      children: [
+        {
+          type: 'toggle',
+          label: '顾问开关',
+          bind: 'data.enabled',
+          value: config.enabled === true,
+          onChange: 'toggle-enabled',
+        },
+        {
+          type: 'toggle',
+          label: '交付前审阅',
+          bind: 'data.finalReview',
+          value: finalReviewOn,
+          onChange: 'toggle-final-review',
+        },
+      ],
+    },
+  ]
+
+  if (validGroups.length === 0) {
+    children.push({
+      type: 'stack',
+      style: { card: 'surface', padding: 'M', gap: 'S' },
+      children: [
+        {
+          type: 'text',
+          text: '当前宿主未提供可用模型目录（ctx.llm 未暴露 listProviders / listModels）。',
+          tone: 'warn',
+          style: { size: 'caption' },
+        },
+      ],
+    })
+  } else {
+    children.push({
+      type: 'stack',
+      style: { card: 'surface', padding: 'S' },
+      children: [
+        {
+          type: 'list',
+          items: [
+            {
+              title: '选择服务',
+              trailing: currentProviderLabel || '未设置',
+              icon: 'server',
+              action: 'open-providers',
+            },
+            {
+              title: '选择模型',
+              trailing: currentModelLabel || '未设置',
+              icon: 'model',
+              action: config.provider !== '' ? 'open-models' : 'open-providers',
+            },
+          ],
+        },
+      ],
     })
   }
-  if (modelPage.items.length > 0) {
-    children.push({
-      type: 'text',
-      text: modelPage.totalPages > 1
-        ? `第二步：选择模型（第 ${modelPage.page + 1}/${modelPage.totalPages} 页）`
-        : '第二步：选择模型',
-      tone: 'muted',
-    })
-    children.push({
-      type: 'options',
-      id: 'advisor-model',
-      options: modelPage.items,
-      ...(config.model === '' ? {} : { selected: config.model }),
-    })
-  } else if (config.provider === '') {
-    children.push({
-      type: 'text',
-      text: '先点选上方一个服务，下方会立即列出它的可用模型。',
-      tone: 'muted',
-    })
-  }
+
   children.push({
-    type: 'text',
-    text: '点选模型即写入全局配置并自动启用，立即生效。完整清单：/advisor models',
-    tone: 'muted',
+    type: 'segmented',
+    label: '思考深度',
+    bind: 'data.reasoningEffort',
+    value: effortValue,
+    options: [
+      { label: '默认', value: '__default__' },
+      { label: 'minimal', value: 'minimal' },
+      { label: 'low', value: 'low' },
+      { label: 'medium', value: 'medium' },
+      { label: 'high', value: 'high' },
+      { label: 'xhigh', value: 'xhigh' },
+    ],
+    onChange: 'advisor-effort',
   })
 
-  return { type: 'stack', title: '选择顾问模型', children }
+  children.push({
+    type: 'text',
+    text: '更多设置与统计请前往网页版「设置 → 顾问」',
+    tone: 'muted',
+    style: { size: 'caption' },
+  })
+
+  return { type: 'stack', v: 2, accent: 'app', title: '顾问', style: { gap: 'M' }, children }
 }
 
 /**
@@ -462,6 +644,11 @@ export function resolveModelForProvider(groups, provider, currentModel) {
  */
 export function advisorModelPickerData(config) {
   return {
+    enabled: config.enabled === true,
+    finalReview: config.finalReview !== false,
+    reasoningEffort: typeof config.reasoningEffort === 'string' && config.reasoningEffort.length > 0
+      ? config.reasoningEffort
+      : '__default__',
     provider: config.provider ?? '',
     model: config.model ?? '',
   }

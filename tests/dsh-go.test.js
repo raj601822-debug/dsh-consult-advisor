@@ -23,6 +23,8 @@ import {
   advisorPanelData,
   advisorPanelView,
   resolveModelForProvider,
+  shortModelName,
+  shortProviderName,
 } from '../src/dsh-go/views.js'
 
 const CONFIG = { enabled: true, strategy: 'breakthrough', provider: 'qoder', model: 'mmodel_latest' }
@@ -220,41 +222,93 @@ test('模型目录：空目录时给出可读的一行', () => {
 
 const PICKER_CONFIG = { enabled: true, strategy: 'breakthrough', provider: 'qoder', model: 'mmodel_latest' }
 
-test('模型选择面板：列出 provider 与当前 provider 的模型', () => {
+test('模型选择面板：主屏含双开关、单列服务/模型入口与直接平铺的 segmented 思考深度', () => {
   const groups = [
-    { id: 'qoder', name: 'Qoder', models: [{ provider: 'qoder', id: 'mmodel_latest', name: 'MMODEL Latest' }] },
-    { id: 'antigravity', name: 'Antigravity', models: [{ provider: 'antigravity', id: 'gemini-4-neon', name: 'Gemini 4 Neon' }] },
+    { id: 'qoder', name: 'Qoder (CLI)', models: [{ provider: 'qoder', id: 'mmodel_latest', name: 'MMODEL Latest' }] },
+    { id: 'antigravity', name: 'Antigravity (agy CLI)', models: [{ provider: 'antigravity', id: 'gemini-4-neon', name: 'Gemini 4 Neon' }] },
+    { id: 'openai-empty', name: 'OpenAI (Sign in with ChatGPT)', models: [] },
   ]
+  assert.equal(shortProviderName(groups[1]), 'Antigravity')
+  assert.equal(shortProviderName(groups[2]), 'OpenAI')
+  assert.equal(shortModelName({ id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro' }), 'Kimi K3.1 Pro')
+
   const view = advisorModelPickerView(PICKER_CONFIG, groups)
-  const providerOptions = view.children.find(c => c.id === 'advisor-provider')
-  const modelOptions = view.children.find(c => c.id === 'advisor-model')
-  assert.ok(providerOptions)
-  assert.ok(modelOptions)
-  assert.equal(providerOptions.options.length, 2)
-  assert.equal(providerOptions.selected, 'qoder')
-  // 模型只列当前 provider 的：antigravity 的模型不该出现。
-  assert.equal(modelOptions.options.length, 1)
-  assert.equal(modelOptions.options[0].value, 'mmodel_latest')
+  assert.equal(view.v, 2)
+  assert.equal(view.children[0].style?.dividers, undefined, '开关卡片不再使用硬分割线')
+  const toggles = view.children[0].children.filter(c => c.type === 'toggle')
+  assert.deepEqual(toggles.map(c => [c.label, c.onChange]), [
+    ['顾问开关', 'toggle-enabled'],
+    ['交付前审阅', 'toggle-final-review'],
+  ])
+  const entryList = view.children[1].children[0]
+  assert.equal(entryList.type, 'list')
+  assert.deepEqual(entryList.items.map(item => [item.title, item.trailing, item.action]), [
+    ['选择服务', 'Qoder', 'open-providers'],
+    ['选择模型', 'MMODEL Latest', 'open-models'],
+  ])
+  const effortSeg = view.children[2]
+  assert.equal(effortSeg.type, 'segmented')
+  assert.equal(effortSeg.label, '思考深度')
+  assert.equal(effortSeg.onChange, 'advisor-effort')
+  assert.deepEqual(effortSeg.options.map(o => o.value), ['__default__', 'minimal', 'low', 'medium', 'high', 'xhigh'])
+  const flat = JSON.stringify(view)
+  assert.ok(!flat.includes('本次运行会话数'))
+  assert.ok(!flat.includes('advisor-strategy'))
+  assert.ok(flat.includes('网页版'))
 })
 
-test('模型选择面板：provider 未选时只列 provider，不列模型', () => {
+test('模型选择面板：下级目录单列展示服务（保留 0 模型服务）与当前服务模型', () => {
+  const groups = [
+    { id: 'qoder', name: 'Qoder (CLI)', models: [{ provider: 'qoder', id: 'mmodel_latest', name: 'MMODEL Latest' }] },
+    { id: 'antigravity', name: 'Antigravity (agy CLI)', models: [{ provider: 'antigravity', id: 'gemini-4-neon', name: 'Gemini 4 Neon' }] },
+    { id: 'openai-empty', name: 'OpenAI (Sign in with ChatGPT)', models: [] },
+  ]
+  const providersView = advisorModelPickerView(PICKER_CONFIG, groups, { step: 'providers' })
+  assert.equal(providersView.v, 2)
+  const providerList = providersView.children.find(c => c.type === 'stack')?.children?.[0]
+  assert.equal(providerList.type, 'list')
+  assert.equal(providerList.items.length, 3, '不自动过滤 0 模型的空服务')
+  assert.deepEqual(providerList.items.map(i => [i.title, i.trailing, i.action.args.value]), [
+    ['Qoder', '当前 · 1 个', 'qoder'],
+    ['Antigravity', '1 个', 'antigravity'],
+    ['OpenAI', '0 个', 'openai-empty'],
+  ])
+
+  const modelsView = advisorModelPickerView(PICKER_CONFIG, groups, { step: 'models' })
+  const modelList = modelsView.children.find(c => c.type === 'stack')?.children?.[0]
+  assert.equal(modelList.type, 'list')
+  assert.equal(modelList.items.length, 1)
+  assert.equal(modelList.items[0].title, 'MMODEL Latest')
+  assert.equal(modelList.items[0].action.id, 'advisor-model')
+  assert.equal(modelList.items[0].action.args.value, 'mmodel_latest')
+
+  const emptyModelsView = advisorModelPickerView({ ...PICKER_CONFIG, provider: 'openai-empty', model: '' }, groups, { step: 'models' })
+  assert.ok(emptyModelsView.children.some(c => c.type === 'emptyState'))
+})
+
+test('模型选择面板：provider 未选时，主屏「选择模型」行也跳去选择服务', () => {
   const groups = [
     { id: 'qoder', name: 'Qoder', models: [{ provider: 'qoder', id: 'mmodel_latest', name: 'MMODEL Latest' }] },
   ]
   const view = advisorModelPickerView({ ...PICKER_CONFIG, provider: '', model: '' }, groups)
-  assert.ok(view.children.find(c => c.id === 'advisor-provider'))
-  assert.equal(view.children.find(c => c.id === 'advisor-model'), undefined)
+  const entryList = view.children[1].children[0]
+  assert.equal(entryList.items[0].action, 'open-providers')
+  assert.equal(entryList.items[1].action, 'open-providers')
 })
 
 test('模型选择面板：没有目录时给可读的提示', () => {
   const view = advisorModelPickerView(PICKER_CONFIG, [])
-  const text = view.children.find(c => c.type === 'text')
-  assert.ok(text)
-  assert.ok(text.text.includes('模型目录'))
+  assert.ok(JSON.stringify(view).includes('模型目录'))
 })
 
-test('模型选择面板：数据只带当前路由', () => {
-  assert.deepEqual(advisorModelPickerData(PICKER_CONFIG), { provider: 'qoder', model: 'mmodel_latest' })
+test('模型选择面板：数据包含双开关、思考深度与当前路由', () => {
+  assert.deepEqual(advisorModelPickerData(PICKER_CONFIG), {
+    enabled: true,
+    finalReview: true,
+    reasoningEffort: '__default__',
+    provider: 'qoder',
+    model: 'mmodel_latest',
+  })
 })
 
 test('换 provider 时 model 必须跟着校正', () => {
@@ -712,9 +766,10 @@ test('apply：loader.locate 返回 include:consult-advisor 时仍按 consult-adv
 test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回写 provider/model', async () => {
   const { apply } = await import('../index.js')
   const listeners = new Map()
-  let state = { enabled: true, route: '', provider: '', model: '', reasoningEffort: '', strategy: 'minimax' }
+  let state = { enabled: true, finalReview: true, route: '', provider: '', model: '', reasoningEffort: '', strategy: 'minimax' }
   const raw = {
     enabled: { get: () => state.enabled },
+    finalReview: { get: () => state.finalReview },
     route: { get: () => state.route },
     provider: { get: () => state.provider },
     model: { get: () => state.model },
@@ -803,6 +858,71 @@ test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回�
     assert.equal(state.reasoningEffort, '')
     assert.ok(Array.isArray(efReset) && efReset.some(e => e.type === 'refresh'))
     assert.ok(refreshedPanels.includes('advisor-stats'))
+
+    // 胶囊打开的是 advisor-model，支持在选模型面板里直接开/关顾问（无模型时给提示，有模型时直接切换）。
+    const modelPanel = panels.get('advisor-model')
+    const offRes = await modelPanel.actions['toggle-enabled']({ sessionId: 's1' })
+    assert.equal(state.enabled, false)
+    assert.ok(Array.isArray(offRes) && offRes.some(e => e.type === 'refresh' && e.id === 'advisor-stats'))
+    const onRes = await modelPanel.actions['toggle-enabled']({ sessionId: 's1' })
+    assert.equal(state.enabled, true)
+    assert.ok(Array.isArray(onRes) && onRes.some(e => e.type === 'toast' && e.text === '已开启顾问'))
+
+    const frOff = await modelPanel.actions['toggle-final-review']({ sessionId: 's1' }, { value: false })
+    assert.equal(state.finalReview, false)
+    assert.ok(Array.isArray(frOff) && frOff.some(e => e.type === 'toast' && e.text === '交付前审阅：关闭'))
+    const frOn = await modelPanel.actions['toggle-final-review']({ sessionId: 's1' }, { value: true })
+    assert.equal(state.finalReview, true)
+    assert.ok(Array.isArray(frOn) && frOn.some(e => e.type === 'toast' && e.text === '交付前审阅：开启'))
+
+    const mefSet = await modelPanel.actions['advisor-effort']({ sessionId: 's1' }, { value: 'xhigh' })
+    assert.equal(state.reasoningEffort, 'xhigh')
+    assert.ok(Array.isArray(mefSet) && mefSet.some(e => e.type === 'toast' && e.text === '思考深度：xhigh'))
+    const mefClear = await modelPanel.actions['advisor-effort']({ sessionId: 's1' }, { value: ['__default__'] })
+    assert.equal(state.reasoningEffort, '')
+    assert.ok(Array.isArray(mefClear) && mefClear.some(e => e.type === 'toast' && e.text === '思考深度：默认'))
+
+    // 下级目录导航：open-providers → 选服务(自动进入 models) → 选模型(启用并返回 home) → 面板关闭重置 home。
+    const unsubData = modelPanel.data({ sessionId: 's1' }, () => {})
+    await modelPanel.actions['open-providers']({ sessionId: 's1' })
+    let curView = await modelPanel.view({ sessionId: 's1' })
+    assert.equal(curView.title, '选择服务')
+
+    await modelPanel.actions['advisor-provider']({ sessionId: 's1' }, { args: { value: 'antigravity' } })
+    assert.equal(state.provider, 'antigravity')
+    curView = await modelPanel.view({ sessionId: 's1' })
+    assert.equal(curView.title, '选择模型')
+
+    await modelPanel.actions['advisor-model']({ sessionId: 's1' }, { args: { value: 'gemini-4-neon' } })
+    assert.equal(state.model, 'gemini-4-neon')
+    assert.equal(state.enabled, true)
+    curView = await modelPanel.view({ sessionId: 's1' })
+    assert.equal(curView.title, '顾问')
+
+    await modelPanel.actions['open-providers']({ sessionId: 's1' })
+    unsubData()
+    curView = await modelPanel.view({ sessionId: 's1' })
+    assert.equal(curView.title, '顾问', '面板关闭释放订阅后自动重置回主屏')
+
+    state.enabled = false
+    state.route = ''
+    state.provider = ''
+    state.model = ''
+    const needModelRes = await modelPanel.actions['toggle-enabled']({ sessionId: 's1' }, { value: true })
+    assert.equal(state.enabled, false)
+    const needToast = Array.isArray(needModelRes)
+      ? needModelRes.find(e => e.type === 'toast')
+      : needModelRes
+    assert.ok(needToast && needToast.text.includes('选择顾问模型'))
+    curView = await modelPanel.view({ sessionId: 's1' })
+    assert.equal(curView.title, '选择服务', '未选模型时点开顾问开关自动跳入服务目录')
+
+    // package.json 清单里的输入框胶囊直接打开全屏 page 形态的 advisor-model 而不是统计面板。
+    const { readFileSync } = await import('node:fs')
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    assert.equal(pkg.dshGo.contributes['composer.actions'][0].effect.page, 'panel:advisor-model')
+    const modelPanelMeta = pkg.dshGo.contributes.panels.find(p => p.id === 'advisor-model')
+    assert.equal(modelPanelMeta?.presentation, 'page')
   } finally {
     dispose()
   }

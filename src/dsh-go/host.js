@@ -20,6 +20,8 @@ import {
   advisorPanelData,
   advisorPanelView,
   resolveModelForProvider,
+  shortModelName,
+  shortProviderName,
 } from './views.js'
 
 const VALID_STRATEGIES = new Set(['minimax', 'breakthrough', 'proactive'])
@@ -42,9 +44,30 @@ const STRATEGY_NAMES = Object.freeze({
  * @param {() => Promise<Array<object>>} deps.readCatalog 读宿主模型目录。
  * @returns {{register: (ctx: object) => () => void, notifyConfigChanged: () => void}} 注册器与即时刷新通知器。
  */
+/** 从 options / chips / list action 事件里兼容提取单个字符串值。 */
+function pickScalar(event) {
+  const val = event?.value
+  if (typeof val === 'string') return val
+  if (Array.isArray(val)) return typeof val[0] === 'string' ? val[0] : ''
+  if (val && typeof val === 'object') {
+    if (typeof val.value === 'string') return val.value
+    if (Array.isArray(val.values)) return typeof val.values[0] === 'string' ? val.values[0] : ''
+  }
+  if (typeof event?.args?.value === 'string') return event.args.value
+  return undefined
+}
+
+/** 从 toggle / button 事件里兼容提取布尔目标值。 */
+function pickBool(event) {
+  const val = event?.value
+  if (typeof val === 'boolean') return val
+  if (val && typeof val === 'object' && typeof val.value === 'boolean') return val.value
+  return undefined
+}
+
 export function createDshGoHost(deps) {
   const { readConfig, readStats, readGlobalStats, buildStatsText, writeGlobal, readCatalog } = deps
-  const pagingByScope = new Map()
+  const modelDataPushers = new Set()
   let activeDshGo = null
 
   /**
@@ -64,25 +87,76 @@ export function createDshGoHost(deps) {
     }
   }
 
-  const scopeKeyOf = scope => (typeof scope?.sessionId === 'string' ? scope.sessionId : '')
-  const pagingOf = scope => {
-    const key = scopeKeyOf(scope)
-    let entry = pagingByScope.get(key)
-    if (!entry) {
-      entry = { providerPage: 0, modelPage: 0 }
-      pagingByScope.set(key, entry)
-    }
-    return entry
-  }
-
-  /** 配置或目录变动后，通知已打开的面板刷新。 */
+  /** 配置或目录变动后，通知已打开的面板刷新并推送绑定数据。 */
   const notifyConfigChanged = () => {
+    for (const push of modelDataPushers) {
+      try {
+        push()
+      } catch {
+        // 单个订阅器异常不影响其余订阅。
+      }
+    }
     try {
       activeDshGo?.refresh?.('advisor-stats')
       activeDshGo?.refresh?.('advisor-model')
     } catch {
       // 桥接未就绪或已释放时忽略。
     }
+  }
+
+  /** 切换全局开关（未选模型时交由各面板决定提示或跳转）。 */
+  const toggleEnabled = async (emptyResult, extraRefreshId, requested) => {
+    const config = readConfig()
+    const nextEnabled = typeof requested === 'boolean' ? requested : !config.enabled
+    if (nextEnabled && (config.provider === '' || config.model === '')) {
+      notifyConfigChanged()
+      return emptyResult
+    }
+    const ok = await writeGlobal({ enabled: nextEnabled })
+    notifyConfigChanged()
+    const effects = [{ type: 'refresh' }]
+    if (typeof extraRefreshId === 'string' && extraRefreshId !== '') {
+      effects.push({ type: 'refresh', id: extraRefreshId })
+    }
+    effects.push({
+      type: 'toast',
+      text: ok ? (nextEnabled ? '已开启顾问' : '已关闭顾问') : '保存失败，请重试',
+    })
+    return effects
+  }
+
+  /** 切换思考深度并同步刷新双面板。 */
+  const setReasoningEffort = async (event, extraRefreshId) => {
+    const raw = pickScalar(event)
+    if (typeof raw !== 'string') return undefined
+    const next = raw === '__default__' || raw === '' ? '' : raw
+    if (!VALID_EFFORTS.has(next)) return undefined
+    const ok = await writeGlobal({ reasoningEffort: next })
+    notifyConfigChanged()
+    const effects = [{ type: 'refresh' }]
+    if (typeof extraRefreshId === 'string' && extraRefreshId !== '') {
+      effects.push({ type: 'refresh', id: extraRefreshId })
+    }
+    effects.push({
+      type: 'toast',
+      text: ok ? `思考深度：${next || '默认'}` : '保存失败，请重试',
+    })
+    return effects
+  }
+
+  /** 切换交付前审阅开关并同步刷新双面板。 */
+  const setFinalReview = async (nextFinalReview, extraRefreshId) => {
+    const ok = await writeGlobal({ finalReview: nextFinalReview })
+    notifyConfigChanged()
+    const effects = [{ type: 'refresh' }]
+    if (typeof extraRefreshId === 'string' && extraRefreshId !== '') {
+      effects.push({ type: 'refresh', id: extraRefreshId })
+    }
+    effects.push({
+      type: 'toast',
+      text: ok ? `交付前审阅：${nextFinalReview ? '开启' : '关闭'}` : '保存失败，请重试',
+    })
+    return effects
   }
 
   const register = function register(ctx) {
@@ -134,19 +208,10 @@ export function createDshGoHost(deps) {
             }
           },
           actions: {
-            'toggle-enabled': async () => {
-              const config = readConfig()
-              if (!config.enabled && (config.provider === '' || config.model === '')) {
-                return [{ type: 'open', page: 'panel:advisor-model' }, { type: 'toast', text: '请先选择顾问模型' }]
-              }
-              const nextEnabled = !config.enabled
-              const ok = await writeGlobal({ enabled: nextEnabled })
-              notifyConfigChanged()
-              return [
-                { type: 'refresh' },
-                { type: 'toast', text: ok ? (nextEnabled ? '已开启顾问' : '已关闭顾问') : '保存失败，请重试' },
-              ]
-            },
+            'toggle-enabled': () => toggleEnabled(
+              [{ type: 'open', page: 'panel:advisor-model' }, { type: 'toast', text: '请先选择顾问模型' }],
+              'advisor-model',
+            ),
             'advisor-strategy': async (_scope, event) => {
               const value = event?.value?.value
               if (typeof value !== 'string' || !VALID_STRATEGIES.has(value)) return undefined
@@ -157,27 +222,11 @@ export function createDshGoHost(deps) {
                 { type: 'toast', text: ok ? `协作模式：${STRATEGY_NAMES[value] ?? value}` : '保存失败，请重试' },
               ]
             },
-            'advisor-effort': async (_scope, event) => {
-              const raw = event?.value?.value
-              if (typeof raw !== 'string') return undefined
-              const next = raw === '__default__' ? '' : raw
-              if (!VALID_EFFORTS.has(next)) return undefined
-              const ok = await writeGlobal({ reasoningEffort: next })
-              notifyConfigChanged()
-              return [
-                { type: 'refresh' },
-                { type: 'toast', text: ok ? `推理强度：${next || '默认'}` : '保存失败，请重试' },
-              ]
-            },
-            'advisor-final-review': async (_scope, event) => {
+            'advisor-effort': (_scope, event) => setReasoningEffort(event, 'advisor-model'),
+            'advisor-final-review': (_scope, event) => {
               const value = event?.value?.value
               if (value !== 'on' && value !== 'off') return undefined
-              const ok = await writeGlobal({ finalReview: value === 'on' })
-              notifyConfigChanged()
-              return [
-                { type: 'refresh' },
-                { type: 'toast', text: ok ? `交付前审阅：${value === 'on' ? '开启' : '关闭'}` : '保存失败，请重试' },
-              ]
+              return setFinalReview(value === 'on', 'advisor-model')
             },
             'open-model-picker': () => ({ open: 'panel:advisor-model' }),
             'copy-stats': scope => {
@@ -192,60 +241,85 @@ export function createDshGoHost(deps) {
       })
     }
 
-    // 面板：顾问模型选择器（全量分页，点选后等待落盘并立即刷新面板与状态条）。
+    // 面板：顾问模型选择器（主屏 + 下级服务/模型目录钻取）。
     if (typeof dshGo.panel === 'function') {
       guard('panel:model-picker', () => {
+        let pickerStep = 'home'
         dshGo.panel('advisor-model', {
-          view: async scope => {
+          view: async () => {
             if (!catalogLoaded || catalogSnapshot.length === 0) await refreshCatalog()
-            return advisorModelPickerView(readConfig(), catalogSnapshot, pagingOf(scope))
+            return advisorModelPickerView(readConfig(), catalogSnapshot, { step: pickerStep })
           },
-          data: (scope, emit) => {
-            try {
-              emit(advisorModelPickerData(readConfig()))
-            } catch (error) {
-              console.warn('[consult-advisor] dsh-go model panel emit failed:', error)
+          data: (_scope, emit) => {
+            const push = () => {
+              try {
+                emit(advisorModelPickerData(readConfig()))
+              } catch (error) {
+                console.warn('[consult-advisor] dsh-go model panel emit failed:', error)
+              }
+            }
+            modelDataPushers.add(push)
+            push()
+            return () => {
+              modelDataPushers.delete(push)
+              if (modelDataPushers.size === 0) pickerStep = 'home'
             }
           },
           actions: {
-            'advisor-provider': async (scope, event) => {
-              const value = event?.value?.value
+            'go-home': () => {
+              pickerStep = 'home'
+              return { type: 'refresh' }
+            },
+            'open-providers': () => {
+              pickerStep = 'providers'
+              return { type: 'refresh' }
+            },
+            'open-models': () => {
+              const config = readConfig()
+              pickerStep = config.provider === '' ? 'providers' : 'models'
+              return { type: 'refresh' }
+            },
+            'toggle-enabled': (_scope, event) => {
+              const requested = pickBool(event)
+              const config = readConfig()
+              const willEnable = typeof requested === 'boolean' ? requested : !config.enabled
+              if (willEnable && (config.provider === '' || config.model === '')) {
+                pickerStep = config.provider === '' ? 'providers' : 'models'
+              }
+              return toggleEnabled(
+                [{ type: 'refresh' }, { type: 'toast', text: '请先选择顾问模型' }],
+                'advisor-stats',
+                requested,
+              )
+            },
+            'toggle-final-review': (_scope, event) => {
+              const next = pickBool(event) ?? (readConfig().finalReview === false)
+              return setFinalReview(next, 'advisor-stats')
+            },
+            'advisor-effort': (_scope, event) => setReasoningEffort(event, 'advisor-stats'),
+            'advisor-provider': async (_scope, event) => {
+              const value = pickScalar(event)
               if (typeof value !== 'string' || value === '') return undefined
-              const paging = pagingOf(scope)
-              if (value === '__prov_prev__') {
-                paging.providerPage = Math.max(0, paging.providerPage - 1)
-                return { refresh: true }
-              }
-              if (value === '__prov_next__') {
-                paging.providerPage += 1
-                return { refresh: true }
-              }
               if (!catalogLoaded || catalogSnapshot.length === 0) await refreshCatalog()
               const config = readConfig()
               // 换 provider 必须同时把 model 校正到该 provider 的目录里，
               // 否则会留下不属于这个 provider 的 model，路由表认不出来。
               const model = resolveModelForProvider(catalogSnapshot, value, config.model)
-              paging.modelPage = 0
               const ok = await writeGlobal({ provider: value, model, route: joinRoute(value, model) })
+              pickerStep = 'models'
               notifyConfigChanged()
+              const group = catalogSnapshot.find(entry => entry?.id === value)
+              const label = shortProviderName(group, value)
               return [
                 { type: 'refresh' },
                 { type: 'refresh', id: 'advisor-stats' },
-                { type: 'toast', text: ok ? `顾问服务：${value}` : '保存失败，请重试' },
+                { type: 'toast', text: ok ? `顾问服务：${label}` : '保存失败，请重试' },
               ]
             },
-            'advisor-model': async (scope, event) => {
-              const value = event?.value?.value
+            'advisor-model': async (_scope, event) => {
+              const value = pickScalar(event)
               if (typeof value !== 'string' || value === '' || value === '__more__') return undefined
-              const paging = pagingOf(scope)
-              if (value === '__model_prev__') {
-                paging.modelPage = Math.max(0, paging.modelPage - 1)
-                return { refresh: true }
-              }
-              if (value === '__model_next__') {
-                paging.modelPage += 1
-                return { refresh: true }
-              }
+              if (!catalogLoaded || catalogSnapshot.length === 0) await refreshCatalog()
               const config = readConfig()
               const route = joinRoute(config.provider, value)
               const ok = await writeGlobal({
@@ -254,11 +328,17 @@ export function createDshGoHost(deps) {
                 route,
                 enabled: true,
               })
+              pickerStep = 'home'
               notifyConfigChanged()
+              const group = catalogSnapshot.find(entry => entry?.id === config.provider)
+              const modelObj = Array.isArray(group?.models)
+                ? group.models.find(item => item?.id === value)
+                : undefined
+              const label = shortModelName(modelObj, value)
               return [
                 { type: 'refresh' },
                 { type: 'refresh', id: 'advisor-stats' },
-                { type: 'toast', text: ok ? `顾问模型：${value}` : '保存失败，请重试' },
+                { type: 'toast', text: ok ? `顾问模型：${label}` : '保存失败，请重试' },
               ]
             },
           },
@@ -269,7 +349,7 @@ export function createDshGoHost(deps) {
     // 插件卸载时清掉所有事件监听。
     return () => {
       if (activeDshGo === dshGo) activeDshGo = null
-      pagingByScope.clear()
+      modelDataPushers.clear()
       for (const dispose of disposeCatalogEvents) dispose?.()
     }
   }

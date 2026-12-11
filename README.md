@@ -130,8 +130,8 @@ This plugin works with [DSH Go](https://github.com/ccch1mneyyy/dsh-Go), the thir
 | Surface | What it takes | Where it shows |
 |---|---|---|
 | **Native tool card** | `{"dsh-go/view": …}` in the tool's `output.presentationMeta` (`src/dsh-go/card.js`) | **Every host**: the advisor's written review renders as a card in the dsh-go app; other hosts keep the generic tool row |
-| **Capsule + stats panel** | the `dshGo` manifest in `package.json` plus the `ctx.dshGo` host half (`src/dsh-go/host.js`) | **Hosts with the dsh-go bridge**: the "Advisor" capsule in the composer opens a stats panel that carries aggregate numbers only |
-| **Advisor model picker** | the same, plus the host model catalog (`src/dsh-go/model-catalog.js`) | Same hosts: a "Pick Model" panel lists the provider / model **this host actually supports**; picking one writes the global config |
+| **Capsule → model picker** | the `dshGo` manifest in `package.json` plus the `ctx.dshGo` host half (`src/dsh-go/host.js`) | **Hosts with the dsh-go bridge**: the "Advisor" capsule in the composer opens a single-screen view with **advisor toggle, final-review toggle, segmented reasoning effort, and drill-down single-column provider/model lists**; full settings and stats live in Official Web → Settings → Advisor |
+| **Advisor model picker** | the same, plus the host model catalog (`src/dsh-go/model-catalog.js`) | Same hosts: lists the provider / model **this host actually supports**; picking one writes the global config and enables it |
 
 Notes:
 

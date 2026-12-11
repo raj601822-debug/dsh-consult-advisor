@@ -50,6 +50,13 @@ function createAdvisorSection(deps) {
       if ((g.mainCacheReadTokens || 0) > 0) mainSubParts.push('cache ' + g.mainCacheReadTokens)
     }
 
+    var finalCalls = g.finalReviewCalls || 0
+    var finalSubParts = []
+    if (finalCalls > 0) {
+      finalSubParts.push((g.finalReviewAdvices || 0) + ' ' + t.statsFinalAdviceLabel)
+      if ((g.finalReviewNoConcerns || 0) > 0) finalSubParts.push(g.finalReviewNoConcerns + ' ' + t.statsFinalSilentLabel)
+    }
+
     return h('div', { className: 'ca-statsGrid', 'data-stats-status': 'ready' },
       h('div', { className: 'ca-statTile' },
         h('div', { className: 'ca-statLabel' }, t.statsCalls),
@@ -67,6 +74,10 @@ function createAdvisorSection(deps) {
         h('div', { className: 'ca-statLabel' }, t.statsMainTokens),
         h('div', { className: 'ca-statValue' }, mainValue),
         mainSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, mainSubParts.join(' · ')) : null),
+      h('div', { className: 'ca-statTile' },
+        h('div', { className: 'ca-statLabel' }, t.statsFinalReview),
+        h('div', { className: 'ca-statValue' }, String(finalCalls)),
+        finalSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, finalSubParts.join(' · ')) : null),
       h('div', { className: 'ca-statTile' },
         h('div', { className: 'ca-statLabel' }, t.statsLast),
         h('div', { className: 'ca-statValue' }, lastParts.join(' · ')),
