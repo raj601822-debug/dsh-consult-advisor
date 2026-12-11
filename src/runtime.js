@@ -468,6 +468,7 @@ export function createRuntime(options = {}) {
      *   finalOutcome?: string,
      *   channel?: string,
      *   advice?: string,
+     *   severity?: object,
      *   turn?: number,
      * }} entry 本次调用摘要。
      */
@@ -485,6 +486,8 @@ export function createRuntime(options = {}) {
         durationMs: entry.durationMs,
         tokens: entry.usage?.totalTokens,
         advice: entry.advice,
+        // 严重度门限的元数据（只有计数与固定枚举，正文由 decision-log 侧白名单化后再落盘）。
+        severity: entry.severity,
         turn: entry.turn,
       })
       if (typeof sessionId !== 'string' || sessionId.length === 0) return

@@ -5,6 +5,10 @@ evaluation/*.log
 evaluation/*.jsonl
 evaluation/*.progress.jsonl
 evaluation/*.summary.json
+evaluation/*-classification.json
+evaluation/*.py
+evaluation/probe-p1-*.mjs
+.audit-final/
 .DS_Store
 Thumbs.db
 market-sync-checklist.md

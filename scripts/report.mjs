@@ -8,6 +8,10 @@
  *     这是「打扰率」的另一半——比率越高，说明顾问越倾向于沉默。
  *   - **送达率**：真正交到主模型手里的次数 / 成功次数。
  *     被丢弃（cancelled / superseded）与失败都不算送达。
+ *     收尾审阅通道经过严重度门限：低严重度 findings 会被静默丢弃，
+ *     因此这里按**实际有没有打回**计，而不是按「顾问有没有说话」计。
+ *   - **严重度分布**：各档 finding 的条数，以及**因低严重度被丢弃的条数**
+ *     （这是「打扰率下降」的直接证据）。
  *   - **p50 / p90 时延**：从发起请求到拿到结局的毫秒分布。
  *   - **单建议成本**：平均每次成功咨询消耗的 token（顾问侧）。
  *   - **终审增量**：交付前审阅这条通道贡献了多少次成功咨询与多少 token。
@@ -23,7 +27,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { createDecisionLog } from '../src/decision-log.js'
+import { createDecisionLog, decisionsPath } from '../src/decision-log.js'
 
 const args = process.argv.slice(2)
 const arg = (name, fallback) => {
@@ -32,8 +36,9 @@ const arg = (name, fallback) => {
 }
 const has = name => args.includes(`--${name}`)
 
-const logPath = resolve(arg('log', ''))
-const asJson = has('--json')
+const rawLogArg = arg('log', '')
+const logPath = rawLogArg !== '' ? resolve(rawLogArg) : decisionsPath()
+const asJson = has('json')
 const outPath = arg('out', '')
 
 /**
@@ -64,6 +69,20 @@ function quantile(values, q) {
 }
 
 /**
+ * 判断一条 decision 是否**真的**把建议交回了主模型。
+ *
+ * 收尾审阅通道经过严重度门限：`outcome === 'gated'` 表示顾问给了 findings
+ * 但全被门限丢弃（没有打扰主模型）。其余通道没有门限，`advice` 就是交付。
+ * @param {object} decision decision 记录。
+ * @returns {boolean} 是否已交付。
+ */
+function isDelivered(decision) {
+  if (decision?.outcome === 'advice') return true
+  if (decision?.outcome === 'gated') return false
+  return false
+}
+
+/**
  * 把记录汇总成报告数据。
  * @param {object[]} records 原始记录。
  * @returns {object} 报告数据。
@@ -82,13 +101,20 @@ function summarize(records) {
   const durations = []
   let succeeded = 0
   let noConcerns = 0
+  let rawAdvice = 0
   let delivered = 0
+  let gated = 0
   let totalTokens = 0
+  // 严重度分布与丢弃统计（只读元数据，不涉正文）。
+  const severity = { blocker: 0, concern: 0, nit: 0, unknown: 0 }
+  const gates = { severity: 0, fallback: 0, silent: 0, invalid: 0, none: 0 }
+  let severityDecisions = 0
+  let droppedLow = 0
 
   for (const decision of decisions) {
     const channel = decision.channel ?? 'tool'
     if (!byChannel.has(channel)) {
-      byChannel.set(channel, { calls: 0, succeeded: 0, noConcerns: 0, advice: 0, failed: 0, tokens: 0, durations: [] })
+      byChannel.set(channel, { calls: 0, succeeded: 0, noConcerns: 0, advice: 0, gated: 0, failed: 0, tokens: 0, durations: [] })
     }
     const bucket = byChannel.get(channel)
     bucket.calls += 1
@@ -98,10 +124,16 @@ function summarize(records) {
       if (decision.outcome === 'no_concerns') {
         noConcerns += 1
         bucket.noConcerns += 1
+      } else if (decision.outcome === 'gated') {
+        // 顾问给了 findings，但全被严重度门限丢弃：没打扰主模型，也**不是**顾问沉默。
+        gated += 1
+        bucket.gated += 1
       } else {
         bucket.advice += 1
-        delivered += 1
+        if (isDelivered(decision)) delivered += 1
       }
+      // 「原始 advice 率」按顾问自己的 verdict 算：门限不会把这份数字美化。
+      if (decision.outcome === 'advice' || decision.verdict === 'advice') rawAdvice += 1
       if (Number.isFinite(decision.tokens)) {
         totalTokens += decision.tokens
         bucket.tokens += decision.tokens
@@ -112,6 +144,18 @@ function summarize(records) {
       }
     } else {
       bucket.failed += 1
+    }
+    const meta = decision.severity
+    if (meta !== null && typeof meta === 'object') {
+      severityDecisions += 1
+      for (const key of ['blocker', 'concern', 'nit', 'unknown']) {
+        if (Number.isFinite(meta[key])) severity[key] += meta[key]
+      }
+      if (Number.isFinite(meta.dropped)) droppedLow += meta.dropped
+      const gateName = typeof meta.gate === 'string' && Object.prototype.hasOwnProperty.call(gates, meta.gate)
+        ? meta.gate
+        : 'none'
+      gates[gateName] += 1
     }
   }
 
@@ -141,6 +185,7 @@ function summarize(records) {
       succeeded: bucket.succeeded,
       failed: bucket.failed,
       advice: bucket.advice,
+      gated: bucket.gated,
       noConcerns: bucket.noConcerns,
       tokens: bucket.tokens,
       p50Ms: Math.round(quantile(sorted, 0.5)),
@@ -155,9 +200,13 @@ function summarize(records) {
     succeeded,
     failed: decisions.length - succeeded,
     noConcerns,
+    rawAdvice,
     delivered,
+    gated,
     noConcernsRate: succeeded === 0 ? null : noConcerns / succeeded,
+    rawAdviceRate: succeeded === 0 ? null : rawAdvice / succeeded,
     deliveryRate: succeeded === 0 ? null : delivered / succeeded,
+    gateDropRate: succeeded === 0 ? null : gated / succeeded,
     p50Ms: Math.round(quantile(durations, 0.5)),
     p90Ms: Math.round(quantile(durations, 0.9)),
     tokensPerAdvice: delivered === 0 ? null : Math.round(totalTokens / delivered),
@@ -167,9 +216,17 @@ function summarize(records) {
       rate: adviceTotal === 0 ? null : adopted / adviceTotal,
       breakdown: responseBreakdown,
     },
+    severity: {
+      ...severity,
+      findings: severity.blocker + severity.concern + severity.nit + severity.unknown,
+      decisions: severityDecisions,
+      droppedLow,
+      gates,
+      fallbackRate: severityDecisions === 0 ? null : gates.fallback / severityDecisions,
+    },
     finalReviewIncrement: finalReview === null
       ? null
-      : { calls: finalReview.calls, tokens: finalReview.tokens, advice: finalReview.advice },
+      : { calls: finalReview.calls, tokens: finalReview.tokens, advice: finalReview.advice, gated: finalReview.gated },
     channels,
   }
 }
@@ -195,11 +252,26 @@ function renderMarkdown(data, file) {
     `| 成功咨询 | ${data.succeeded} | status=ok |`,
     `| 失败咨询 | ${data.failed} | 其余全部 |`,
     `| NO_CONCERNS 率 | ${pct(data.noConcernsRate)} | 静默次数 / 成功次数 |`,
-    `| 送达率 | ${pct(data.deliveryRate)} | 有建议次数 / 成功次数 |`,
+    `| 原始 advice 率 | ${pct(data.rawAdviceRate)} | 顾问自己给出建议的次数 / 成功次数（门限不影响这个口径） |`,
+    `| 送达率（有效打回） | ${pct(data.deliveryRate)} | 真正交回主模型 / 成功次数 |`,
+    `| 门限静默率 | ${pct(data.gateDropRate)} | 有 findings 但全被严重度门限丢弃 / 成功次数 |`,
     `| 时延 p50 | ${data.p50Ms} ms | 成功咨询的发起到结局 |`,
     `| 时延 p90 | ${data.p90Ms} ms | 同上 |`,
     `| 单建议 token | ${data.tokensPerAdvice ?? '—'} | 顾问侧 token / 送达次数 |`,
     `| 采纳率 | ${pct(data.adoption.rate)} | 有建议且观察到采纳 / 有建议总数 |`,
+    '',
+    '## 严重度分布（只含计数，不含正文）',
+    '',
+    '| 项 | 条数 | 口径 |',
+    '|---|---|---|',
+    `| blocker | ${data.severity.blocker} | 必须现在改 |`,
+    `| concern | ${data.severity.concern} | 实质风险，交付前值得核实 |`,
+    `| nit | ${data.severity.nit} | 低严重度 |`,
+    `| unknown | ${data.severity.unknown} | 顾问未按格式输出（保守整段打回） |`,
+    `| 合计 findings | ${data.severity.findings} | 上面四档之和 |`,
+    `| 因低严重度被丢弃 | ${data.severity.droppedLow} | 被门限静默丢弃、**没有**交回主模型的条数 |`,
+    `| 门限生效的决策数 | ${data.severity.decisions} | 带严重度元数据的 decision 条数 |`,
+    `| 门限路径分布 | severity=${data.severity.gates.severity}, fallback=${data.severity.gates.fallback}, silent=${data.severity.gates.silent}, invalid=${data.severity.gates.invalid} | 各门限路径的决策数（fallback 占比 ${pct(data.severity.fallbackRate)}） |`,
     '',
     '## 采纳构成',
     '',
@@ -211,15 +283,15 @@ function renderMarkdown(data, file) {
     '',
     '## 分通道',
     '',
-    '| 通道 | 调用 | 成功 | 失败 | 有建议 | 静默 | token | p50 | p90 |',
-    '|---|---|---|---|---|---|---|---|---|',
+    '| 通道 | 调用 | 成功 | 失败 | 有建议 | 门限静默 | 静默 | token | p50 | p90 |',
+    '|---|---|---|---|---|---|---|---|---|---|',
   ]
   for (const [channel, stat] of Object.entries(data.channels)) {
-    lines.push(`| ${channel} | ${stat.calls} | ${stat.succeeded} | ${stat.failed} | ${stat.advice} | ${stat.noConcerns} | ${stat.tokens} | ${stat.p50Ms} ms | ${stat.p90Ms} ms |`)
+    lines.push(`| ${channel} | ${stat.calls} | ${stat.succeeded} | ${stat.failed} | ${stat.advice} | ${stat.gated} | ${stat.noConcerns} | ${stat.tokens} | ${stat.p50Ms} ms | ${stat.p90Ms} ms |`)
   }
   if (data.finalReviewIncrement !== null) {
     lines.push('', '## 终审增量', '',
-      `- 交付前审阅：${data.finalReviewIncrement.calls} 次调用，${data.finalReviewIncrement.advice} 次给出建议，消耗 ${data.finalReviewIncrement.tokens} token。`)
+      `- 交付前审阅：${data.finalReviewIncrement.calls} 次调用，${data.finalReviewIncrement.advice} 次给出建议并交回，${data.finalReviewIncrement.gated} 次被严重度门限静默，消耗 ${data.finalReviewIncrement.tokens} token。`)
   }
   return `${lines.join('\n')}\n`
 }

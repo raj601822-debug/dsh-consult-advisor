@@ -119,6 +119,7 @@ export function createInsights(deps) {
    *   durationMs?: number,
    *   tokens?: number,
    *   advice?: string,
+   *   severity?: object,
    *   turn?: number,
    * }} entry 本次介入的元数据。
    * @returns {string} 决策 id（未写盘时也返回，便于上层关联）。
@@ -151,6 +152,8 @@ export function createInsights(deps) {
       tokens,
       adviceHash,
       adviceChars: typeof entry?.advice === 'string' ? entry.advice.length : 0,
+      // 严重度门限的元数据：只有计数与固定枚举（decision-log 侧再白名单化一次）。
+      ...entry?.severity === undefined ? {} : { severity: entry.severity },
       ...entry?.turn === undefined ? {} : { turn: entry.turn },
       day: dayKey(ts),
     })

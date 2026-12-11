@@ -108,6 +108,29 @@ export const REVIEW_POLICY = [
 ].join('\n')
 
 /**
+ * 严重度标记的格式要求（**只放在 user 消息末尾，不进 system prompt**）。
+ *
+ * 为什么单独一段而不是改 `REVIEW_POLICY`：
+ * - system prompt 逐字不变是 provider 前缀缓存的断点条件（见上面的说明），
+ *   改它会让两次审阅之间的缓存全部失效（纯成本损失，没有任何收益）；
+ * - 格式要求追加在转录之后的 user 消息尾部，只影响尾部，不影响前缀命中。
+ *
+ * 格式本身是「一行一条 finding + 行首严重度标记」而不是 JSON：
+ * 老模型输出 JSON 的遵从率差，一旦解析失败严重度信息就全丢（只能整段回落）；
+ * 标记行容错空间大得多（大小写、列表符号、编号、加粗都能吃）。
+ *
+ * 这段话**不鼓励**顾问多报小事：静默默认（只回 NO_CONCERNS）由 system prompt
+ * 规定，这里只是规定「真要报的时候怎么写」，`[nit]` 只是兜底档。
+ */
+export const REVIEW_SEVERITY_INSTRUCTION = [
+  'Report format, only when you do report something: one finding per line, and each line starts with a severity tag in square brackets.',
+  '[blocker] means the agent must fix it before delivery: a misread user constraint, a factual error, or an unverified claim presented as done.',
+  '[concern] means a real risk or an unclosed requirement worth checking now.',
+  '[nit] means a minor remark you are reporting anyway; it will be dropped, so do not use it to pad the report.',
+  'Write NO_CONCERNS alone if there is nothing to report. Do not add headings, bullets, numbering, continuation lines, or code fences.',
+].join(' ')
+
+/**
  * 按审阅侧重点与顾问模式生成顾问系统策略。
  *
  * 三套提示词对应三种角色（上游也是刻意分开的）：

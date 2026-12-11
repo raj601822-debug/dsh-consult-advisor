@@ -12,6 +12,8 @@
  *   - 耗时与 token 用量（成本口径）；
  *   - 建议正文的 **SHA-256 前 12 位**——足以判断「同一段建议是否重复出现」，
  *     又无法还原正文。
+ *   - 严重度门限的**计数**（各档 finding 条数、被丢弃条数、门限取值）——
+ *     同样只有数字与固定枚举，正文一个字节都不进盘（见 `normalizeSeverityMeta`）。
  *
  * 追加两种记录：
  *   - `{ kind: 'decision', ... }`：一次顾问介入的结局；
@@ -51,6 +53,49 @@ export function resolveDshHome() {
  */
 export function decisionsDir() {
   return join(resolveDshHome(), 'consult-advisor')
+}
+
+/**
+ * 严重度元数据的字段白名单：只允许计数与固定枚举，**绝不落正文**。
+ *
+ * 严重度门限（结构化 findings）要求日志记住「每条 finding 的严重度」与
+ * 「被丢弃/打回的条数」，但正文一个字都不能进盘。所以这里做**写入侧**的白名单：
+ * 认不出的键直接丢掉，数值取整且不许为负，枚举只认固定几个值。
+ */
+
+/** 允许落盘的严重度计数键。 */
+const SEVERITY_COUNT_KEYS = Object.freeze(['blocker', 'concern', 'nit', 'unknown'])
+
+/** 允许落盘的门限取值。 */
+const SEVERITY_GATE_VALUES = Object.freeze(['severity', 'fallback', 'silent', 'invalid', 'none'])
+
+/**
+ * 把严重度元数据规整成**只含计数与固定枚举**的形状。
+ *
+ * @param {unknown} value 原始元数据。
+ * @returns {{blocker: number, concern: number, nit: number, unknown: number, dropped: number, gate: string, injected: boolean}} 规整后的元数据。
+ */
+export function normalizeSeverityMeta(value) {
+  const meta = {
+    blocker: 0,
+    concern: 0,
+    nit: 0,
+    unknown: 0,
+    dropped: 0,
+    gate: 'none',
+    injected: false,
+  }
+  if (value === null || typeof value !== 'object') return meta
+  for (const key of SEVERITY_COUNT_KEYS) {
+    const count = value[key]
+    if (typeof count === 'number' && Number.isFinite(count) && count >= 0) meta[key] = Math.floor(count)
+  }
+  if (typeof value.dropped === 'number' && Number.isFinite(value.dropped) && value.dropped >= 0) {
+    meta.dropped = Math.floor(value.dropped)
+  }
+  if (typeof value.gate === 'string' && SEVERITY_GATE_VALUES.includes(value.gate)) meta.gate = value.gate
+  if (typeof value.injected === 'boolean') meta.injected = value.injected
+  return meta
 }
 
 /**
@@ -160,7 +205,10 @@ export function createDecisionLog(options = {}) {
     try {
       mkdirSync(dirname(file), { recursive: true })
       if (sizeOf(file) >= maxBytes) rotate(file, maxFiles)
-      const line = `${JSON.stringify({ ts: now(), ...entry })}\n`
+      const payload = { ts: now(), ...entry }
+      // 严重度元数据走白名单：正文与任何未登记的字段都进不了盘。
+      if (entry.severity !== undefined) payload.severity = normalizeSeverityMeta(entry.severity)
+      const line = `${JSON.stringify(payload)}\n`
       appendFileSync(file, line, 'utf8')
       return true
     } catch {

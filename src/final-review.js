@@ -39,11 +39,13 @@ import { buildConversation } from './conversation.js'
 import { requestConsent } from './consent.js'
 import { classifyTurnDelivery } from './delivery.js'
 import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
+import { REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
 import { writeDiag } from './diag.js'
 import {
   buildReviewAdviceText,
   buildReviewSummary,
-  parseReviewOutcome,
+  gateReviewFindings,
+  parseReviewFindings,
   REVIEW_NOTE_ANSWER,
   REVIEW_NOTE_FINAL,
   REVIEW_NOTE_FOLLOWUP,
@@ -226,6 +228,8 @@ export function createFinalReviewHook(deps) {
       const contextMode = config.contextModeExplicit
         ? config.contextMode
         : config.strategy === 'breakthrough' ? 'compact' : config.contextMode
+      // 阶段说明之后追加**严重度格式段**：它只在 user 消息末尾，system prompt 与
+      // 四段阶段说明都逐字不变（provider 的前缀缓存断点不受影响）。
       const outbound = prepareAdvisorOutbound(conversation.messages, {
         contextMode,
         secretPolicy: config.secretPolicy,
@@ -234,7 +238,7 @@ export function createFinalReviewHook(deps) {
         maxOutputTokens: config.maxOutputTokens,
         phase: 'review',
         advisorMode: 'silent-review',
-        note,
+        note: `${note}\n\n${REVIEW_SEVERITY_INSTRUCTION}`,
       })
       if (outbound.blocked) {
         runtime.recordAdvisorCall?.(sessionId, {
@@ -315,7 +319,7 @@ export function createFinalReviewHook(deps) {
           void writeDiag('final-review:failed', { sessionId, turn, status: response.status, reason: response.reason, durationMs })
           return
         }
-        const parsed = parseReviewOutcome(response.text)
+        const parsed = parseReviewFindings(response.text)
         if (!parsed.ok) {
           runtime.recordAdvisorCall?.(sessionId, {
             status: 'invalid_output',
@@ -327,31 +331,49 @@ export function createFinalReviewHook(deps) {
           void writeDiag('final-review:invalid', { sessionId, turn, durationMs })
           return
         }
+        // 严重度门限：只有 blocker / concern 打回主模型，低严重度静默丢弃；
+        // 顾问没按格式输出时**保守整段打回**（与本轮改造前的行为一致）。
+        const gate = gateReviewFindings(parsed)
+        // `verdict` = 顾问自己的结局；`finalOutcome` = 门限之后的有效结局。
+        const verdict = parsed.silent === true ? 'no_concerns' : 'advice'
+        const outcome = parsed.silent === true
+          ? 'no_concerns'
+          : gate.inject ? 'advice' : 'gated'
         runtime.recordAdvisorCall?.(sessionId, {
           status: 'ok',
-          verdict: parsed.outcome,
+          verdict,
           route,
           durationMs,
           ...(response.usage === undefined ? {} : { usage: response.usage }),
           finalReview: true,
-          finalOutcome: parsed.outcome,
+          finalOutcome: outcome,
           channel: 'finalReview',
-          advice: parsed.outcome === 'advice' ? parsed.text : undefined,
+          advice: gate.inject ? gate.advice : undefined,
+          severity: {
+            ...gate.counts,
+            dropped: gate.dropped,
+            gate: gate.gate,
+            injected: gate.inject,
+          },
           turn,
         })
         void writeDiag('final-review:outcome', {
           sessionId,
           turn,
-          outcome: parsed.outcome,
+          outcome,
+          verdict,
+          gate: gate.gate,
+          severity: gate.counts,
+          dropped: gate.dropped,
           durationMs,
-          adviceChars: parsed.outcome === 'advice' ? parsed.text.length : 0,
+          adviceChars: gate.inject ? gate.advice.length : 0,
           usage: response.usage ?? null,
         })
         // 无论有没有建议，这一批工作都算审过了：基线归零，模型只是改写回复时不再审第二次。
         runtime.noteReviewAttempted(agent.session)
-        if (parsed.outcome !== 'advice') return
-        // 有建议 → 交回主模型重写回复（next-step，回合不结束）。
-        const message = buildFinalReviewMessage({ advice: parsed.text, route })
+        if (!gate.inject) return
+        // 有 blocker / concern（或未结构化时的保守回落）→ 交回主模型重写回复（next-step，回合不结束）。
+        const message = buildFinalReviewMessage({ advice: gate.advice, route })
         const injected = typeof agent.inject === 'function'
         if (injected) agent.inject(message)
         else if (typeof agent.steer === 'function') agent.steer(message)

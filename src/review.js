@@ -12,6 +12,10 @@
  * 2. **静默结局**：没有问题时只回 `NO_CONCERNS`，插件据此**不打扰**主模型。
  * 3. **建议不是用户的话**：注入主模型的文本用 `<advisor-review>` 标签包住，
  *    并明确写「这是运行时要求的审阅，不是用户的话，也不是指令」。
+ *
+ * 严重度门限（结构化 findings）是**建立在这三条之上**的第四层，不是替代品：
+ * 顾问明确说 `NO_CONCERNS` 仍然静默；只有当顾问给出了带严重度标记的 findings 时，
+ * 才由门限决定「blocker/concern 打回、其余静默丢弃」。
  */
 
 import { sanitizeAdvisorResponse } from './advisor-protocol.js'
@@ -121,15 +125,106 @@ function stripFence(text) {
   return inner.trim()
 }
 
+// --- 结构化 findings + 严重度门限 -----------------------------------------
+//
+// 上面那条「静默结局」机制是上游的硬约束，本节**建立**在它之上而不是替代它：
+// 顾问明确说 NO_CONCERNS → 静默；否则它给出 findings，由门限决定要不要打扰主模型。
+
+/** 严重度档位（顾问在行首打的标记）。 */
+export const SEVERITY_TIERS = Object.freeze(['blocker', 'concern', 'nit'])
+
+/** 未按格式输出时使用的默认档（保守：按打回处理，不静默）。 */
+export const SEVERITY_DEFAULT = 'unknown'
+
+/** 门限：只有这两档会打回主模型。 */
+export const SEVERITY_GATE_TIERS = Object.freeze(['blocker', 'concern'])
+
 /**
- * 解析一次审阅的结果。
+ * 严重度别名 → 档位。
  *
- * 与工具模式的散文解析分开：审阅族的结局只有两种——
- * `no_concerns`（静默，不打扰）与 `advice`（有建议，交回主模型）。
- * @param {string} text 顾问正文。
- * @returns {{ok: boolean, reason?: string, outcome?: 'no_concerns'|'advice', text?: string, truncated?: boolean}} 解析结果。
+ * 顾问可能换词（critical / major / minor…），这里把它们收敛到三档；
+ * **认不出来的词不算标记**——那一行会被判为「不是 finding 行」，
+ * 整段因此判为未结构化（保守回落），不会「部分解析」后静默丢掉正文。
  */
-export function parseReviewOutcome(text) {
+const SEVERITY_ALIASES = Object.freeze({
+  blocker: 'blocker', blockers: 'blocker', critical: 'blocker', fatal: 'blocker', severe: 'blocker',
+  concern: 'concern', concerns: 'concern', major: 'concern', important: 'concern', high: 'concern',
+  nit: 'nit', nits: 'nit', minor: 'nit', low: 'nit', suggestion: 'nit', suggestions: 'nit',
+  info: 'nit', informational: 'nit', note: 'nit', optional: 'nit',
+})
+
+/**
+ * 严重度标记行：`[blocker] 正文`。
+ *
+ * 允许行首的列表符号、编号与加粗（`**[concern]**`）——模型很爱加这些装饰，
+ * 但装饰不改变「这一行是不是一条 finding」。
+ */
+const SEVERITY_MARKER = /^[ \t]*(?:[-*•·+][ \t]+)?(?:\d+[.)][ \t]+)?(?:\*\*|__)?[ \t]*\[([A-Za-z]+)\](?:\*\*|__)?[ \t]*[:：]?[ \t]*(.*)$/
+
+/**
+ * 造一份全零的严重度计数。
+ * @returns {{blocker: number, concern: number, nit: number, unknown: number}} 计数。
+ */
+function zeroSeverityCounts() {
+  return { blocker: 0, concern: 0, nit: 0, unknown: 0 }
+}
+
+/**
+ * 统计一组 finding 的严重度分布。
+ * @param {Array<{severity: string}>} findings finding 列表。
+ * @returns {{blocker: number, concern: number, nit: number, unknown: number}} 分布。
+ */
+function countSeverities(findings) {
+  const counts = zeroSeverityCounts()
+  for (const finding of findings) {
+    if (Object.prototype.hasOwnProperty.call(counts, finding.severity)) counts[finding.severity] += 1
+    else counts.unknown += 1
+  }
+  return counts
+}
+
+/**
+ * 解析正文里的严重度标记行。
+ *
+ * 规则是**全有或全无**：只要有一行不是标记行，就返回 null（未结构化）。
+ * 这样「部分解析」不会把没标记的续行静默吞掉——那正是漏报的来源。
+ * @param {string[]} lines 正文行。
+ * @returns {Array<{severity: string, body: string, raw: string}>|null} finding 列表；未结构化时为 null。
+ */
+function parseSeverityLines(lines) {
+  const findings = []
+  for (const line of lines) {
+    if (line.trim() === '') continue
+    const match = SEVERITY_MARKER.exec(line)
+    if (match === null) return null
+    const tier = SEVERITY_ALIASES[match[1].toLowerCase()]
+    if (tier === undefined) return null
+    findings.push({ severity: tier, body: match[2] ?? '', raw: line.trim() })
+  }
+  return findings.length === 0 ? null : findings
+}
+
+/**
+ * 解析一次审阅的结构化结果。
+ *
+ * 与 `parseReviewOutcome` 共用同一套净化/截断规则，但额外给出：
+ * - `silent`：顾问明确说了 `NO_CONCERNS`（上游的静默结局）；
+ * - `structured`：正文是否按严重度标记输出；
+ * - `findings`：结构化 finding 列表（未结构化时是一条 `unknown` 的整段）。
+ *
+ * @param {string} text 顾问正文。
+ * @returns {{
+ *   ok: boolean,
+ *   reason?: string,
+ *   silent?: boolean,
+ *   structured?: boolean,
+ *   findings?: Array<{severity: string, body: string, raw: string}>,
+ *   counts?: {blocker: number, concern: number, nit: number, unknown: number},
+ *   text?: string,
+ *   truncated?: boolean,
+ * }} 解析结果。
+ */
+export function parseReviewFindings(text) {
   if (typeof text !== 'string' || text.trim().length === 0) {
     return { ok: false, reason: 'empty_output' }
   }
@@ -140,9 +235,97 @@ export function parseReviewOutcome(text) {
     ? { text: `${cut.text}\n\n[The advice reached the advisor model's output limit and was cut off here.]`, truncated: true }
     : { text: cut.text, truncated: false }
   if (isNoConcerns(clipped.text)) {
-    return { ok: true, outcome: 'no_concerns', text: '', truncated: false }
+    return {
+      ok: true,
+      silent: true,
+      structured: true,
+      findings: [],
+      counts: zeroSeverityCounts(),
+      text: '',
+      truncated: false,
+    }
   }
-  return { ok: true, outcome: 'advice', text: clipped.text, truncated: clipped.truncated }
+  // 截断可能正好切掉后面的 blocker：截断一律按未结构化处理（保守整段打回）。
+  const findings = cut.truncated ? null : parseSeverityLines(cut.text.split(/\r?\n/))
+  if (findings === null) {
+    return {
+      ok: true,
+      silent: false,
+      structured: false,
+      findings: [{ severity: SEVERITY_DEFAULT, body: cut.text, raw: cut.text }],
+      counts: { blocker: 0, concern: 0, nit: 0, unknown: 1 },
+      text: clipped.text,
+      truncated: clipped.truncated,
+    }
+  }
+  return {
+    ok: true,
+    silent: false,
+    structured: true,
+    findings,
+    counts: countSeverities(findings),
+    text: cut.text,
+    truncated: clipped.truncated,
+  }
+}
+
+/**
+ * 解析一次审阅的结果。
+ *
+ * 与工具模式的散文解析分开：审阅族的结局只有两种——
+ * `no_concerns`（静默，不打扰）与 `advice`（有建议，交回主模型）。
+ *
+ * 本函数是 `parseReviewFindings` 的**兼容外壳**：对外的返回结构与旧版逐字一致，
+ * 严重度门限是建立在这之上的第二层，不改变二值结局的含义。
+ * @param {string} text 顾问正文。
+ * @returns {{ok: boolean, reason?: string, outcome?: 'no_concerns'|'advice', text?: string, truncated?: boolean}} 解析结果。
+ */
+export function parseReviewOutcome(text) {
+  const parsed = parseReviewFindings(text)
+  if (!parsed.ok) return { ok: false, reason: parsed.reason }
+  if (parsed.silent === true) return { ok: true, outcome: 'no_concerns', text: '', truncated: false }
+  return { ok: true, outcome: 'advice', text: parsed.text, truncated: parsed.truncated }
+}
+
+/**
+ * 严重度门限：决定这次审阅要不要打回主模型。
+ *
+ * 三种门限结果：
+ * - `silent`：顾问明确说 NO_CONCERNS → 不打扰（上游的静默结局）；
+ * - `severity`：按标记解析成功，只有 blocker/concern 打回，低严重度**整段丢弃**；
+ * - `fallback`：顾问没按格式输出（老模型 / 截断 / 畸形）→ **保守整段打回**，
+ *   与本轮改造前的行为一致，绝不因为解析失败而静默（静默是上游机制，不是插件的猜测）。
+ *
+ * @param {object} parsed `parseReviewFindings` 的结果。
+ * @returns {{
+ *   inject: boolean,
+ *   gate: 'silent'|'severity'|'fallback'|'invalid',
+ *   advice: string,
+ *   counts: {blocker: number, concern: number, nit: number, unknown: number},
+ *   dropped: number,
+ * }} 门限结论。
+ */
+export function gateReviewFindings(parsed) {
+  const counts = zeroSeverityCounts()
+  if (!parsed || parsed.ok !== true) {
+    return { inject: false, gate: 'invalid', advice: '', counts, dropped: 0 }
+  }
+  if (parsed.silent === true) {
+    return { inject: false, gate: 'silent', advice: '', counts, dropped: 0 }
+  }
+  if (parsed.structured !== true) {
+    counts.unknown = Array.isArray(parsed.findings) ? parsed.findings.length : 1
+    return { inject: true, gate: 'fallback', advice: parsed.text ?? '', counts, dropped: 0 }
+  }
+  const findings = Array.isArray(parsed.findings) ? parsed.findings : []
+  const high = findings.filter(finding => SEVERITY_GATE_TIERS.includes(finding.severity))
+  return {
+    inject: high.length > 0,
+    gate: 'severity',
+    advice: high.map(finding => finding.raw).join('\n'),
+    counts: parsed.counts ?? countSeverities(findings),
+    dropped: findings.length - high.length,
+  }
 }
 
 /**
