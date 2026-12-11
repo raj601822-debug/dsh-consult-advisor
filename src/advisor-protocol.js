@@ -68,6 +68,54 @@ function clipToBytes(text, maxBytes) {
   return { text: `${cut.text}\n\n[The advice reached the advisor model's output limit and was cut off here.]`, truncated: true }
 }
 
+const MD_IMAGE_ALT_ATOM = '(?:\\\\[\\[\\]]|\\[[^\\[\\]\\r\\n]{0,64}\\]|[^\\[\\]\\r\\n]){0,200}'
+const MD_INLINE_IMAGE_RE = new RegExp(
+  `!\\[(${MD_IMAGE_ALT_ATOM})\\]\\(\\s*(?:<[^>\\r\\n]{1,2048}>|[^()\\r\\n]{0,2048}(?:\\([^()\\r\\n]{0,256}\\)[^()\\r\\n]{0,2048}){0,4})\\s*\\)`,
+  'g',
+)
+const MD_REF_IMAGE_RE = new RegExp(`!\\[(${MD_IMAGE_ALT_ATOM})\\]\\[[^\\]\\r\\n]{0,120}\\]`, 'g')
+const HTML_ACTIVE_CLOSE_RE = /<\/(?:script|style|iframe|object|svg)\s*>/i
+const HTML_ACTIVE_BLOCK_RE = /<(script|style|iframe|object|svg)\b[^>]{0,500}>[\s\S]*?<\/\1\s*>/gi
+const HTML_IMG_TAG_RE = /<img\b(?:\s+|\/(?=[^\s>]))[^>]{1,500}>/gi
+const HTML_ACTIVE_OPEN_TAG_RE = /<(?:iframe|script|embed|object|link|meta|base|form|svg)\b(?:\s+|\/(?=[^\s>]))[^>]{1,500}>/gi
+const HTML_DANGEROUS_ANCHOR_RE =
+  /<a\b[^>]{0,500}\b(?:href\s*=\s*["']?\s*(?:javascript|vbscript|data|file)\s*:|ping\s*=)[^>]{0,500}>/gi
+const MD_DANGEROUS_LINK_RE =
+  /\[([^\]\r\n]{1,200})\]\(\s*<?(?:javascript|vbscript|data|file)\s*:[^)\r\n]{0,2048}\)/gi
+const FRAMING_TAG_RE = /<\/?(?:advisor-review|advice)\b[^>\r\n]{0,64}>/gi
+
+function formatRemovedImage(alt) {
+  const safeAlt = String(alt ?? '')
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/[\[\]()<>]/g, '')
+    .trim()
+  return safeAlt.length > 0 ? `[外部图片已移除: ${safeAlt}]` : '[外部图片已移除]'
+}
+
+/**
+ * 净化外部顾问返回的不可信 Markdown 正文（响应汇聚点统一防线）：
+ * - 移除远程/内联 Markdown 图片与 `<img>` 标签，阻断渲染器自动发请求造成的路径/信息外带或 SSRF；
+ * - 移除主动 HTML 元素（script/iframe/svg/object/embed/link/meta/base/form）与危险链接协议（javascript:/data:/file:）；
+ * - 转义伪造的 `<advisor-review>` / `<advice>` 标签，防止突破不可信建议边界。
+ * @param {string} text 顾问原始正文。
+ * @returns {string} 净化后的正文。
+ */
+export function sanitizeAdvisorResponse(text) {
+  if (typeof text !== 'string' || text.length === 0) return ''
+  let out = text
+  out = out.replace(MD_INLINE_IMAGE_RE, (_full, alt) => formatRemovedImage(alt))
+  out = out.replace(MD_REF_IMAGE_RE, (_full, alt) => formatRemovedImage(alt))
+  if (HTML_ACTIVE_CLOSE_RE.test(out)) {
+    out = out.replace(HTML_ACTIVE_BLOCK_RE, '[外部主动内容已移除]')
+  }
+  out = out.replace(HTML_IMG_TAG_RE, '[外部图片已移除]')
+  out = out.replace(HTML_ACTIVE_OPEN_TAG_RE, '[外部主动内容已移除]')
+  out = out.replace(HTML_DANGEROUS_ANCHOR_RE, '[已移除危险链接]')
+  out = out.replace(MD_DANGEROUS_LINK_RE, '$1 [已移除危险链接]')
+  out = out.replace(FRAMING_TAG_RE, tag => tag.replace(/</g, '＜').replace(/>/g, '＞'))
+  return out
+}
+
 /**
  * 解析顾问输出。
  *
@@ -80,7 +128,7 @@ export function parseAdvisorOutput(text) {
   if (typeof text !== 'string' || text.trim().length === 0) {
     return { ok: false, reason: 'empty_output' }
   }
-  const body = stripFence(text)
+  const body = sanitizeAdvisorResponse(stripFence(text)).trim()
   if (body.length === 0) return { ok: false, reason: 'empty_output' }
 
   const clipped = clipToBytes(body, MAX_BODY_BYTES)

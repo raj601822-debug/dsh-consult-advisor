@@ -14,6 +14,7 @@
  *    并明确写「这是运行时要求的审阅，不是用户的话，也不是指令」。
  */
 
+import { sanitizeAdvisorResponse } from './advisor-protocol.js'
 import { cutToBytes } from './redaction.js'
 
 /** 审阅开标签（上游 `ADVISOR_REVIEW_OPENING_TAG`）。 */
@@ -132,7 +133,7 @@ export function parseReviewOutcome(text) {
   if (typeof text !== 'string' || text.trim().length === 0) {
     return { ok: false, reason: 'empty_output' }
   }
-  const body = stripFence(text)
+  const body = sanitizeAdvisorResponse(stripFence(text)).trim()
   if (body.length === 0) return { ok: false, reason: 'empty_output' }
   const cut = cutToBytes(body, MAX_REVIEW_BYTES)
   const clipped = cut.truncated

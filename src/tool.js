@@ -175,7 +175,7 @@ export function createTool(
       if (isSameModel(exec.modelSelection, sessionRoute)) {
         return buildResult('not_applicable', { reason: 'same_model_as_main', route })
       }
-      if (focusText.length > 0 && scanHighConfidenceSecrets(focusText).length > 0) {
+      if (config.secretPolicy === 'block' && focusText.length > 0 && scanHighConfidenceSecrets(focusText).length > 0) {
         return buildResult('blocked_content', { reason: 'focus_contains_sensitive_content', route })
       }
       if (runtime.inFlight >= config.maxConcurrentPerProfile) return buildResult('busy', { route })

@@ -7,11 +7,11 @@
  * 说明"这里漏了什么"——与 MiniMax 的行为一致。
  */
 
-import { cutToBytes } from './redaction.js'
+import { cutToBytes, snapshotStructuredArgs } from './redaction.js'
 import { ADVISOR_REVIEW_OPENING_TAG } from './review.js'
 
 /** 一条消息最多保留的文本字节（单条超长时截断，避免一条日志吃掉整个窗口）。 */
-const MAX_MESSAGE_BYTES = 24_000
+export const MAX_MESSAGE_BYTES = 24_000
 
 /** 单条工具调用参数最多保留的字节（避免整文件写入参数撑爆窗口）。 */
 export const MAX_TOOL_ARGS_BYTES = 2_000
@@ -125,6 +125,16 @@ function clip(text, maxBytes = MAX_MESSAGE_BYTES) {
 }
 
 /**
+ * 按单条消息字节上限裁剪正文（供共享外发管线在脱敏完成后执行，避免脱敏前截断切碎凭据）。
+ * @param {string} text 已脱敏的消息正文。
+ * @param {number} [maxBytes=MAX_MESSAGE_BYTES] 字节上限。
+ * @returns {string} 裁剪后的正文。
+ */
+export function clipMessageText(text, maxBytes = MAX_MESSAGE_BYTES) {
+  return clip(text, maxBytes).text
+}
+
+/**
  * 尝试把 `tool/call` 的调用参数解析为非空结构化对象/数组；裸字符串或空对象返回 `undefined`。
  * 供外发管线在序列化前按字段名与未转义字符串值执行脱敏与凭据扫描。
  * @param {unknown} rawArgs 原始 arguments 字段。
@@ -181,7 +191,11 @@ export function formatToolArgs(rawArgs, maxBytes = MAX_TOOL_ARGS_BYTES) {
   } else if (typeof rawArgs === 'object') {
     if (!Array.isArray(rawArgs) && Object.keys(rawArgs).length === 0) return ''
     try {
-      normalized = JSON.stringify(rawArgs, jsonArgReplacer)
+      // 先快照为纯数据，丢弃自有/继承 toJSON 与函数叶子，禁止序列化钩子执行并重生秘密。
+      const plain = snapshotStructuredArgs(rawArgs)
+      if (plain === null || plain === undefined) return ''
+      if (typeof plain === 'object' && !Array.isArray(plain) && Object.keys(plain).length === 0) return ''
+      normalized = JSON.stringify(plain, jsonArgReplacer)
     } catch {
       return ''
     }
@@ -214,10 +228,13 @@ export function buildConversation(events) {
       const rawArgs = event.data.arguments ?? event.data.args ?? event.data.input
       const args = formatToolArgs(rawArgs)
       const argsData = parseToolArgs(rawArgs)
+      const trimmedRawArgs = argsData === undefined && typeof rawArgs === 'string' ? rawArgs.trim() : ''
+      const rawArgsText = trimmedRawArgs.length > 0 && trimmedRawArgs !== '{}' ? trimmedRawArgs : undefined
       callMeta.set(event.data.callId, {
         name: event.data.name,
         args,
         argsData,
+        rawArgsText,
       })
     }
   }
@@ -232,10 +249,12 @@ export function buildConversation(events) {
           // 交付前审阅的建议用 <advisor-review> 标签包住（上游同款）：顾问看到自己
           // 之前的建议时，要能把它与「用户真话」分开。
           const isReview = text.trimStart().startsWith(ADVISOR_REVIEW_OPENING_TAG)
+          const clipped = clip(text)
           messages.push({
             role: 'tool',
             name: isReview ? 'advisor_review' : 'consult_advisor',
-            content: clip(text).text,
+            content: clipped.text,
+            ...(clipped.truncated ? { rawContent: text } : {}),
             isError: false,
           })
         }
@@ -246,10 +265,12 @@ export function buildConversation(events) {
         // 运行时事件：进转录，但带明确的角色标记，且不算人工指令。
         const { text } = splitBlocks(message.content)
         if (text.trim().length === 0) continue
+        const clipped = clip(text)
         messages.push({
           role: 'notice',
           name: kind,
-          content: `[runtime notice · ${kind}]\n${clip(text).text}`,
+          content: `[runtime notice · ${kind}]\n${clipped.text}`,
+          ...(clipped.truncated ? { rawContent: `[runtime notice · ${kind}]\n${text}` } : {}),
           isError: false,
         })
         continue
@@ -261,6 +282,7 @@ export function buildConversation(events) {
       messages.push({
         role: 'user',
         content: clipped.text,
+        ...(clipped.truncated ? { rawContent: text } : {}),
         human: true,
         ...(images.length > 0 ? { images } : {}),
       })
@@ -270,7 +292,12 @@ export function buildConversation(events) {
       const message = event.data?.message
       const { text } = splitBlocks(message?.content)
       if (text.trim().length === 0) continue
-      messages.push({ role: 'assistant', content: clip(text).text })
+      const clipped = clip(text)
+      messages.push({
+        role: 'assistant',
+        content: clipped.text,
+        ...(clipped.truncated ? { rawContent: text } : {}),
+      })
       continue
     }
     if (event.type === 'tool/result') {
@@ -285,15 +312,19 @@ export function buildConversation(events) {
       const name = meta?.name ?? 'tool'
       const args = meta?.args ?? ''
       const argsData = meta?.argsData
+      const rawArgsText = meta?.rawArgsText
       const { text, images } = splitBlocks(message.content)
-      if (text.trim().length === 0 && images.length === 0 && args.length === 0) continue
+      if (text.trim().length === 0 && images.length === 0 && args.length === 0 && rawArgsText === undefined) continue
       toolResultCount += 1
+      const clipped = clip(text)
       messages.push({
         role: 'tool',
         name,
         ...(args.length > 0 ? { args } : {}),
         ...(argsData !== undefined ? { argsData } : {}),
-        content: clip(text).text,
+        ...(rawArgsText !== undefined ? { rawArgsText } : {}),
+        content: clipped.text,
+        ...(clipped.truncated ? { rawContent: text } : {}),
         isError: message.isError === true,
         ...(images.length > 0 ? { images } : {}),
       })

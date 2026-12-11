@@ -8,7 +8,9 @@
  */
 
 import {
+  MAX_MESSAGE_BYTES,
   MAX_TOOL_ARGS_BYTES,
+  clipMessageText,
   compactConversation,
   formatToolArgs,
   parseToolArgs,
@@ -16,10 +18,12 @@ import {
 } from './conversation.js'
 import { advisorBrevityHint } from './policy.js'
 import {
+  maskSecrets,
   sanitizeStructuredValue,
   sanitizeText,
   scanHighConfidenceSecrets,
   scanStructuredSecrets,
+  snapshotStructuredArgs,
 } from './redaction.js'
 
 /**
@@ -120,22 +124,43 @@ export function renderConversation(trim, phase, note = '', options = {}) {
  */
 function resolveStructuredArgs(message) {
   if (message?.argsData !== undefined) return message.argsData
+  if (typeof message?.rawArgsText === 'string' && message.rawArgsText.length > 0) {
+    return parseToolArgs(message.rawArgsText)
+  }
   if (typeof message?.args === 'string' && message.args.length > 0) return parseToolArgs(message.args)
   return undefined
 }
 
+function resolveRawArgsString(message) {
+  if (typeof message?.rawArgsText === 'string' && message.rawArgsText.length > 0) return message.rawArgsText
+  if (typeof message?.args === 'string' && message.args.length > 0) return message.args
+  return ''
+}
+
 export function prepareAdvisorOutbound(messages, options) {
-  const scoped = options.contextMode === 'compact' ? compactConversation(messages) : messages
+  // 先对每条消息的完整未截断原文与结构化参数做一次性纯数据快照：
+  // 1. 消除 buildConversation 预截断（24KB/2KB）造成的跨边界半截凭据；
+  // 2. 丢弃自有/继承 toJSON 与函数叶子，且避免带副作用 getter 在扫描与脱敏两次读取间产生 TOCTOU。
+  const prepared = messages.map(message => {
+    const fullContent = typeof message?.rawContent === 'string'
+      ? message.rawContent
+      : String(message?.content ?? '')
+    const structured = resolveStructuredArgs(message)
+    const argsSnapshot = structured !== undefined ? snapshotStructuredArgs(structured) : undefined
+    const rawArgsString = argsSnapshot === undefined ? resolveRawArgsString(message) : ''
+    return { message, fullContent, argsSnapshot, rawArgsString }
+  })
+
+  // 顺序固定为：先对完整原文与纯数据参数快照做 block 扫描与脱敏，再执行单条 24KB/2KB 截断、compact 与窗口裁剪。
   if (options.secretPolicy === 'block') {
-    for (const message of scoped) {
-      if (scanHighConfidenceSecrets(String(message?.content ?? '')).length > 0) {
+    for (const entry of prepared) {
+      if (scanHighConfidenceSecrets(entry.fullContent).length > 0) {
         return { blocked: true }
       }
-      const argsData = resolveStructuredArgs(message)
-      if (argsData !== undefined) {
-        if (scanStructuredSecrets(argsData).length > 0) return { blocked: true }
-      } else if (typeof message?.args === 'string' && message.args.length > 0
-        && scanHighConfidenceSecrets(message.args).length > 0) {
+      if (entry.argsSnapshot !== undefined) {
+        if (scanStructuredSecrets(entry.argsSnapshot).length > 0) return { blocked: true }
+      } else if (entry.rawArgsString.length > 0
+        && scanHighConfidenceSecrets(entry.rawArgsString).length > 0) {
         return { blocked: true }
       }
     }
@@ -149,29 +174,47 @@ export function prepareAdvisorOutbound(messages, options) {
     }
   }
   // 凭据打码始终生效（由 secretPolicy 管辖），不受 redactBeforeSend（身份/路径脱敏）影响；
-  // 且顺序固定为「先凭据打码、再身份脱敏」。
+  // 且顺序固定为「先凭据打码、再身份脱敏、最后按字节上限裁剪」。
   const sanitizeOpts = { mask: true, scrub: options.redactBeforeSend === true }
-  const sanitized = scoped.map(message => {
-    const { args: _args, argsData: _argsData, argsMaxBytes, ...rest } = message
-    const argsData = resolveStructuredArgs(message)
+  const sanitized = []
+  for (const { message, fullContent, argsSnapshot, rawArgsString } of prepared) {
+    const {
+      args: _args,
+      argsData: _argsData,
+      rawArgsText: _rawArgsText,
+      rawContent: _rawContent,
+      argsMaxBytes,
+      ...rest
+    } = message
     const effectiveArgsMaxBytes = typeof argsMaxBytes === 'number' ? argsMaxBytes : MAX_TOOL_ARGS_BYTES
     let nextArgs
-    if (argsData !== undefined) {
-      const cleaned = sanitizeStructuredValue(argsData, {
+    if (argsSnapshot !== undefined) {
+      const cleaned = sanitizeStructuredValue(argsSnapshot, {
         ...sanitizeOpts,
         maxStringBytes: effectiveArgsMaxBytes + 1024,
       })
       nextArgs = formatToolArgs(cleaned, typeof argsMaxBytes === 'number' ? argsMaxBytes : undefined)
-    } else if (typeof message?.args === 'string' && message.args.length > 0) {
-      nextArgs = sanitizeText(message.args, sanitizeOpts)
+    } else if (rawArgsString.length > 0) {
+      const cleanedRawArgs = sanitizeText(rawArgsString, sanitizeOpts)
+      nextArgs = formatToolArgs(cleanedRawArgs, effectiveArgsMaxBytes)
     }
-    return {
+    // 纵深防线：序列化后的最终 Args 文本复扫/复打码，防止任何序列化边缘形态残余高置信凭据。
+    if (typeof nextArgs === 'string' && nextArgs.length > 0) {
+      if (options.secretPolicy === 'block' && scanHighConfidenceSecrets(nextArgs).length > 0) {
+        return { blocked: true }
+      }
+      nextArgs = maskSecrets(nextArgs)
+    }
+    const cleanedContent = sanitizeText(fullContent, sanitizeOpts)
+    const clippedContent = clipMessageText(cleanedContent, MAX_MESSAGE_BYTES)
+    sanitized.push({
       ...rest,
       ...(typeof nextArgs === 'string' && nextArgs.length > 0 ? { args: nextArgs } : {}),
-      content: sanitizeText(String(message?.content ?? ''), sanitizeOpts),
-    }
-  })
-  const trim = trimConversation(sanitized, options.maxConversationBytes)
+      content: clippedContent,
+    })
+  }
+  const scoped = options.contextMode === 'compact' ? compactConversation(sanitized) : sanitized
+  const trim = trimConversation(scoped, options.maxConversationBytes)
   let note = typeof options.note === 'string' && options.note.length > 0
     ? sanitizeText(options.note, sanitizeOpts)
     : ''
