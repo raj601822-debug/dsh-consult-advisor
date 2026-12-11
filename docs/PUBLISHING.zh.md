@@ -13,8 +13,8 @@
 ```
 改代码 → npm run check && npm test → 改版本号 → 合入 main → 打 tag vX.Y.Z
       → CI 校验 tag 与版本一致 → npm publish（OIDC，带 provenance）
-      → GitHub Release → CI 重建 market/index.json → GitHub Pages 发布索引
-      → 社区索引收录（人工，一次性或按需）
+      → GitHub Release → Sync plugin markets 工作流：等 npm 传播、重建并校验 market/index.json
+      → GitHub Pages 发布索引 → 社区索引收录（人工，一次性或按需）
 ```
 
 ## 1. 发版前
@@ -211,6 +211,15 @@ DSH 的终端里向 `Read-Host` 之类的地方粘贴文本，会被转成 **Ctr
   - 还没发到 npm 时，用 `node scripts/build-index.mjs --git` 生成 git commit 形式的条目，用户也能装。
 
 `scripts/build-index.mjs` 会自动判断：npm 上能查到该版本就用 npm source，查不到就退回 git source。
+
+发布后跑一次多市场同步（等 npm 传播 → 重建/校验索引 → 生成社区市场提交材料）：
+
+```bash
+npm run market:sync
+# 或落盘为清单：node scripts/market-sync.mjs --out market-sync-checklist.md
+```
+
+GitHub 侧 `.github/workflows/market-sync.yml` 在 `Publish` 工作流成功后自动跑同样脚本，并把清单作为 artifact 上传；也可用 `workflow_dispatch` 手动触发。注意 `workflow_run` 只在默认分支读取工作流定义，所以该文件要先合入 `main` 才会真正自动触发。
 
 改索引内容后本地自查：
 

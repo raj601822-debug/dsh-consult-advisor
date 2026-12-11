@@ -13,8 +13,8 @@ This document is for maintainers: how to release a new version, where it goes, a
 ```
 change code → npm run check && npm test → bump version → merge to main → tag vX.Y.Z
       → CI verifies tag matches version → npm publish (OIDC, with provenance)
-      → GitHub Release → CI rebuilds market/index.json → GitHub Pages publishes the index
-      → community index submissions (manual, once or as needed)
+      → GitHub Release → Sync plugin markets workflow: wait for npm propagation, rebuild and validate market/index.json
+      → GitHub Pages publishes the index → community index submissions (manual, once or as needed)
 ```
 
 ## 1. Before releasing
@@ -206,6 +206,15 @@ or the request goes to the mirror. `publishConfig.registry` overrides only `publ
   - before npm publication, use `node scripts/build-index.mjs --git` to generate a git-commit entry, which is still installable.
 
 `scripts/build-index.mjs` decides automatically: if the version exists on npm it uses an npm source, otherwise it falls back to git.
+
+After a release, run the multi-market sync (wait for npm propagation → rebuild/validate the index → probe the live Pages index → produce the community-submission handoff):
+
+```bash
+npm run market:sync
+# or write the checklist to a file: node scripts/market-sync.mjs --out market-sync-checklist.md
+```
+
+`.github/workflows/market-sync.yml` runs the same script when the `Publish` workflow succeeds (or on `workflow_dispatch`) and uploads the checklist as an artifact. Note that `workflow_run` reads workflow definitions from the default branch, so the file must be merged to `main` before automatic triggering takes effect. It is **read-only**: the live Pages index is still published by `pages.yml` on a `main` push. At that moment npm may not yet have the new version, so `pages.yml` writes a git source — still installable. To make the index show an npm source, commit the locally rebuilt `market/index.json` to `main`; `pages.yml` then redeploys. The live-index probe is a warning by default; add `--require-remote` to make CI fail on a mismatch.
 
 Check index changes locally:
 

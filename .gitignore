@@ -7,3 +7,4 @@ evaluation/*.progress.jsonl
 evaluation/*.summary.json
 .DS_Store
 Thumbs.db
+market-sync-checklist.md

@@ -1,0 +1,47 @@
+name: Verify markets and handoff
+
+# npm 发布成功后做端到端核验：等 npm 传播、重建并校验索引、确认 Pages 线上索引已更新，
+# 并产出社区市场提交材料。自有 Pages 索引的实际发布仍由 pages.yml 在 main push 时完成；
+# 本工作流只读仓库、不改索引。社区市场（dshopen / awesome）仍需人工提交 issue/PR。
+on:
+  workflow_run:
+    workflows: ['Publish']
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: market-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # Publish 的 workflow_dispatch 默认是 dry run（publish 输入为空）；只认 tag push 触发的成功运行。
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+      - run: npm install --no-audit --no-fund
+      - name: Publish workflow context
+        if: ${{ github.event_name == 'workflow_run' }}
+        run: |
+          echo "Publish run: ${{ github.event.workflow_run.html_url }}"
+          echo "Head branch: ${{ github.event.workflow_run.head_branch }}"
+      - name: Wait for npm, rebuild and validate the market index
+        run: node scripts/market-sync.mjs --out market-sync-checklist.md
+        env:
+          MARKET_INDEX_URL: https://raj601822-debug.github.io/dsh-consult-advisor/index.json
+      - name: Upload market handoff checklist
+        uses: actions/upload-artifact@v4
+        with:
+          name: market-sync-checklist
+          path: market-sync-checklist.md
