@@ -216,13 +216,18 @@ export function createRuntime(options = {}) {
 
   /**
    * 供预算闸门使用的会话用量口径（次数与 token 合计）。
+   *
+   * 次数口径是**成功派发**的次数（`okCalls`），不是发起的次数：
+   * 路由不可用、被闸门拦下、输出无法解析这些都没花顾问额度，
+   * 不该占用户的预算。token 合计本来就只在成功时累加，两端口径一致。
+   *
    * @param {string} sessionId 会话 id。
    * @returns {{totalCalls: number, totalTokens: number}} 用量。
    */
   const sessionUsageOf = sessionId => {
     const stat = sessionStats.get(sessionId)
     return {
-      totalCalls: stat?.totalCalls ?? 0,
+      totalCalls: stat?.okCalls ?? 0,
       totalTokens: stat?.totalTokens ?? 0,
     }
   }

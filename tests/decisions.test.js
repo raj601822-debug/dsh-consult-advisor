@@ -80,13 +80,31 @@ test('决策日志：dayTotals 只统计当天，且忽略非 decision 记录', 
   try {
     const file = join(dir, 'decisions.jsonl')
     const log = createDecisionLog({ path: file, now: () => 1 })
-    log.append({ kind: 'decision', id: 'a', day: '2026-12-11', tokens: 100 })
-    log.append({ kind: 'decision', id: 'b', day: '2026-12-11', tokens: 50 })
+    log.append({ kind: 'decision', id: 'a', day: '2026-12-11', status: 'ok', tokens: 100 })
+    log.append({ kind: 'decision', id: 'b', day: '2026-12-11', status: 'ok', tokens: 50 })
     log.append({ kind: 'response', id: 'a', response: 'write', day: '2026-12-11' })
-    log.append({ kind: 'decision', id: 'c', day: '2026-12-10', tokens: 999 })
+    log.append({ kind: 'decision', id: 'c', day: '2026-12-10', status: 'ok', tokens: 999 })
     const totals = log.dayTotals('2026-12-11')
     assert.equal(totals.calls, 2)
     assert.equal(totals.tokens, 150)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('决策日志：失败的调用不占每日额度（没花顾问额度就不该扣用户预算）', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const log = createDecisionLog({ path: file, now: () => 1 })
+    log.append({ kind: 'decision', id: 'ok', day: '2026-12-11', status: 'ok', tokens: 100 })
+    log.append({ kind: 'decision', id: 'failed', day: '2026-12-11', status: 'unavailable', tokens: 0 })
+    log.append({ kind: 'decision', id: 'invalid', day: '2026-12-11', status: 'invalid_output', tokens: 0 })
+    const totals = log.dayTotals('2026-12-11')
+    assert.equal(totals.calls, 1, '只有真正派发成功的调用才占额度')
+    assert.equal(totals.tokens, 100)
+    // 但「一共发生过多少次」仍然如实记录。
+    assert.equal(log.dayCallsAll('2026-12-11'), 3)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -278,6 +296,63 @@ test('观测层：settleTurn 把未观察到采纳的记录结为 none', () => {
     const records = insights.decisionLog.readAll()
     assert.equal(records.length, 2)
     assert.equal(records[1].response, RESPONSE.NONE)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('观测层：关掉日志后每日上限依然有效（不能形同虚设）', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const config = {
+      decisionLogEnabled: false,
+      decisionLogPath: file,
+      budgetMaxCallsPerDay: 2,
+    }
+    const insights = createInsights({
+      readConfig: () => config,
+      now: () => 1_700_000_000_000,
+      sessionUsage: () => ({ totalCalls: 0, totalTokens: 0 }),
+    })
+    // 第一次：放行。
+    assert.equal(insights.budget.check('s1').allowed, true)
+    insights.record({ sessionId: 's1', channel: CHANNEL.TOOL, status: 'ok', outcome: 'advice', tokens: 100, advice: 'x' })
+    // 第二次：放行（上限 2）。
+    assert.equal(insights.budget.check('s1').allowed, true)
+    insights.record({ sessionId: 's1', channel: CHANNEL.TOOL, status: 'ok', outcome: 'advice', tokens: 100, advice: 'y' })
+    // 第三次：越线。
+    const blocked = insights.budget.check('s1')
+    assert.equal(blocked.allowed, false)
+    assert.equal(blocked.scope, BUDGET_SCOPE.DAY)
+    // 日志确实没写。
+    assert.equal(existsSync(file), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('观测层：失败的调用不占每日额度', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const config = { decisionLogEnabled: true, decisionLogPath: file, budgetMaxCallsPerDay: 2 }
+    const insights = createInsights({
+      readConfig: () => config,
+      now: () => 1_700_000_000_000,
+      sessionUsage: () => ({ totalCalls: 0, totalTokens: 0 }),
+    })
+    // 一次失败（没派发成功）：不占额度，仍应放行。
+    insights.record({ sessionId: 's1', channel: CHANNEL.TOOL, status: 'unavailable', outcome: 'failed' })
+    assert.equal(insights.budget.check('s1').allowed, true)
+    // 一次成功：占用 1 个额度（上限 2），仍放行。
+    insights.record({ sessionId: 's1', channel: CHANNEL.TOOL, status: 'ok', outcome: 'advice', tokens: 100, advice: 'x' })
+    assert.equal(insights.budget.check('s1').allowed, true)
+    // 再一次成功：占用 2 个额度，达到上限，越线。
+    insights.record({ sessionId: 's1', channel: CHANNEL.TOOL, status: 'ok', outcome: 'advice', tokens: 100, advice: 'y' })
+    const blocked = insights.budget.check('s1')
+    assert.equal(blocked.allowed, false)
+    assert.equal(blocked.scope, BUDGET_SCOPE.DAY)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -201,6 +201,11 @@ export function createDecisionLog(options = {}) {
 
   /**
    * 某个本地日期的顾问调用次数与 token 合计（用于跨重启的日预算）。
+   *
+   * **只算真正派发出去的调用**：顾问请求根本没发出去（路由不可用、被闸门
+   * 拦下、被取消、输出无法解析）时，用户既没花顾问的额度也没得到建议，
+   * 不该扣他的每日预算。判据是 `status === 'ok'`。
+   *
    * @param {string} day 日期键（YYYY-MM-DD）。
    * @returns {{calls: number, tokens: number}} 合计。
    */
@@ -210,11 +215,28 @@ export function createDecisionLog(options = {}) {
     for (const record of readAll()) {
       if (record?.kind !== 'decision') continue
       if (record?.day !== day) continue
+      // 只有真正拿到结局（成功派发）的调用才占额度。
+      if (record?.status !== 'ok') continue
       calls += 1
       if (Number.isFinite(record?.tokens)) tokens += record.tokens
     }
     return { calls, tokens }
   }
 
-  return { append, readAll, dayTotals, path: file }
+  /**
+   * 某个本地日期的**全部**调用次数（不过滤失败）。
+   * @param {string} day 日期键（YYYY-MM-DD）。
+   * @returns {number} 次数。
+   */
+  const dayCallsAll = day => {
+    let calls = 0
+    for (const record of readAll()) {
+      if (record?.kind !== 'decision') continue
+      if (record?.day !== day) continue
+      calls += 1
+    }
+    return calls
+  }
+
+  return { append, readAll, dayTotals, dayCallsAll, path: file }
 }

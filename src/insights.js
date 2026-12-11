@@ -37,6 +37,25 @@ export function createInsights(deps) {
   const { readConfig, now = () => Date.now(), sessionUsage = () => ({ totalCalls: 0, totalTokens: 0 }) } = deps
   const adoption = createAdoptionTracker({ now })
 
+  // 进程内的当日计数（只算真正派发成功的调用）。
+  // 它的作用是**兜底**：关掉决策日志后，日志里就没有任何记录，
+  // 每日上限会退化成「永不触发」——那等于给了一个假的安全感。
+  // 所以每日用量取「日志口径」与「本进程口径」的较大值：
+  // 日志开着时日志是全集（它也包含本进程写的），日志关着时本进程是唯一来源。
+  const dayCounters = new Map()
+
+  /**
+   * 记一次成功派发到本进程的当日计数。
+   * @param {string} day 日期键。
+   * @param {number} tokens 本次消耗的 token。
+   */
+  const countInProcess = (day, tokens) => {
+    const current = dayCounters.get(day) ?? { calls: 0, tokens: 0 }
+    current.calls += 1
+    if (Number.isFinite(tokens)) current.tokens += tokens
+    dayCounters.set(day, current)
+  }
+
   // 日志与预算都读配置，但配置是易失的（用户在设置页改一下就变），
   // 所以每次使用时现读，而不是构造时读死。
   const decisionLog = {
@@ -63,7 +82,16 @@ export function createInsights(deps) {
     now,
     dayKey: ts => dayKey(ts),
     sessionUsage,
-    dayUsage: day => decisionLog.writer().dayTotals(day),
+    // 日志口径与本进程口径取较大值：日志开着时它是全集，
+    // 日志关着时本进程是唯一来源（否则每日上限会形同虚设）。
+    dayUsage: day => {
+      const fromLog = decisionLog.writer().dayTotals(day)
+      const inProcess = dayCounters.get(day) ?? { calls: 0, tokens: 0 }
+      return {
+        calls: Math.max(fromLog.calls, inProcess.calls),
+        tokens: Math.max(fromLog.tokens, inProcess.tokens),
+      }
+    },
   })
 
   // 决策 id 计数器：同一进程内单调递增，配合时间戳构成可追踪的 id。
@@ -97,7 +125,6 @@ export function createInsights(deps) {
    */
   const record = entry => {
     const config = readConfig() ?? {}
-    if (config.decisionLogEnabled === false) return ''
     const id = nextId()
     const ts = now()
     const channel = entry?.channel ?? CHANNEL.TOOL
@@ -105,13 +132,18 @@ export function createInsights(deps) {
       ?? (entry?.status === 'ok' ? 'advice' : 'failed')
     const adviceHash = hashAdvice(entry?.advice)
     const tokens = Number.isFinite(entry?.tokens) ? entry.tokens : 0
+    const status = entry?.status ?? 'unknown'
+    // 本进程计数：只算真正派发成功的调用（失败/被拦下的没花顾问额度）。
+    // 它独立于日志，所以关掉日志时每日上限依然有效。
+    if (status === 'ok') countInProcess(dayKey(ts), tokens)
+    if (config.decisionLogEnabled === false) return id
     const writer = decisionLog.writer()
     writer.append({
       kind: 'decision',
       id,
       sessionId: typeof entry?.sessionId === 'string' ? entry.sessionId : '',
       channel,
-      status: entry?.status ?? 'unknown',
+      status,
       outcome,
       ...entry?.verdict === undefined ? {} : { verdict: entry.verdict },
       ...entry?.route === undefined ? {} : { route: entry.route },
