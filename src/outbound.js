@@ -7,7 +7,13 @@
  *   3. 窗口裁剪与顾问消息渲染（含 tool call 参数与字数软约束）。
  */
 
-import { compactConversation, formatToolArgs, parseToolArgs, trimConversation } from './conversation.js'
+import {
+  MAX_TOOL_ARGS_BYTES,
+  compactConversation,
+  formatToolArgs,
+  parseToolArgs,
+  trimConversation,
+} from './conversation.js'
 import { advisorBrevityHint } from './policy.js'
 import {
   sanitizeStructuredValue,
@@ -146,11 +152,15 @@ export function prepareAdvisorOutbound(messages, options) {
   // 且顺序固定为「先凭据打码、再身份脱敏」。
   const sanitizeOpts = { mask: true, scrub: options.redactBeforeSend === true }
   const sanitized = scoped.map(message => {
-    const { argsData: _argsData, argsMaxBytes, ...rest } = message
+    const { args: _args, argsData: _argsData, argsMaxBytes, ...rest } = message
     const argsData = resolveStructuredArgs(message)
+    const effectiveArgsMaxBytes = typeof argsMaxBytes === 'number' ? argsMaxBytes : MAX_TOOL_ARGS_BYTES
     let nextArgs
     if (argsData !== undefined) {
-      const cleaned = sanitizeStructuredValue(argsData, sanitizeOpts)
+      const cleaned = sanitizeStructuredValue(argsData, {
+        ...sanitizeOpts,
+        maxStringBytes: effectiveArgsMaxBytes + 1024,
+      })
       nextArgs = formatToolArgs(cleaned, typeof argsMaxBytes === 'number' ? argsMaxBytes : undefined)
     } else if (typeof message?.args === 'string' && message.args.length > 0) {
       nextArgs = sanitizeText(message.args, sanitizeOpts)

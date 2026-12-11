@@ -70,7 +70,7 @@ const SCRUBBERS = [
   },
   {
     id: 'email',
-    pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+    pattern: /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}\b/g,
     replacement: '[邮箱已省略]',
   },
   {
@@ -83,16 +83,94 @@ const SCRUBBERS = [
       return '[编号已省略]'
     },
   },
-  {
-    id: 'user-home-name',
-    pattern: /(?<=^|[\s("'`=,:]|file:\/\/)(?:\/Users\/|\/home\/)([A-Za-z0-9._-]+)/g,
-    replacement: '/users/[用户已省略]',
-  },
 ]
 
-/** 通用高置信凭据键名片段（中英文，避开 `pwd`、`maxTokens`、`secretPolicy` 等常见非凭据键）。 */
+/** 结构化参数与文本键值对里明确不是凭据的配置/统计/分页键名白名单（归一化小写、去分隔符）。 */
+const NON_SENSITIVE_ARG_KEYS = new Set([
+  'secretpolicy',
+  'maxtokens',
+  'maxoutputtokens',
+  'maxinputtokens',
+  'inputtokens',
+  'outputtokens',
+  'prompttokens',
+  'completiontokens',
+  'cachedtokens',
+  'totaltokens',
+  'reasoningtokens',
+  'cachereadtokens',
+  'cachewritetokens',
+  'budgetmaxtokenspersession',
+  'budgetmaxtokensperday',
+  'tokencount',
+  'tokenscount',
+  'requesttoken',
+  'cancellationtoken',
+  'pagetoken',
+  'nextpagetoken',
+  'prevpagetoken',
+  'continuationtoken',
+  'synctoken',
+  'pwd',
+])
+
+/** 凭据字段上常见的非秘密占位值（小写精确匹配），避免对良性默认值过度打码或 block 误拦。 */
+const BENIGN_PLACEHOLDER_VALUES = new Set([
+  'none',
+  'null',
+  'nil',
+  'undefined',
+  'false',
+  'true',
+  'disabled',
+  'enabled',
+  'off',
+  'on',
+  'empty',
+  'n/a',
+  'na',
+  'redacted',
+  'omitted',
+  'masked',
+  'placeholder',
+  'changeme',
+  'example',
+  'sample',
+  'dummy',
+  'unset',
+  'unknown',
+  '[凭据已脱敏]',
+  '[私钥已脱敏]',
+])
+
+function isNonSensitiveKeyName(keyName) {
+  if (typeof keyName !== 'string') return true
+  const trimmed = keyName.trim()
+  if (trimmed === '') return true
+  const compactFull = trimmed.toLowerCase().replace(/[_.-]/g, '')
+  if (NON_SENSITIVE_ARG_KEYS.has(compactFull)) return true
+  const lastSeg = trimmed.split('.').pop() ?? trimmed
+  const compactSeg = lastSeg.toLowerCase().replace(/[_-]/g, '')
+  return NON_SENSITIVE_ARG_KEYS.has(compactSeg)
+}
+
+function isBenignPlaceholderValue(raw) {
+  if (typeof raw !== 'string') return false
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return true
+  if (BENIGN_PLACEHOLDER_VALUES.has(trimmed.toLowerCase())) return true
+  // 全星号/掩码符（如 `***`、`••••••`、`xxxxxx`）
+  if (/^[*•·xX\-_]+$/.test(trimmed)) return true
+  // 模板/环境变量占位符（如 `${OPENAI_API_KEY}`、`{{API_KEY}}`、`<YOUR_TOKEN>`、`YOUR_API_KEY`）
+  if (/^(?:\$\{[A-Za-z0-9_.-]+\}|\{\{[A-Za-z0-9_.-]+\}\}|<[A-Za-z0-9_.\s-]{2,64}>|your[_-][a-z0-9_-]+)$/i.test(trimmed)) {
+    return true
+  }
+  return false
+}
+
+/** 通用高置信凭据键名片段（中英文，排除裸 `key`，非凭据键与占位值由共享谓词统一过滤）。 */
 const CREDENTIAL_KEY_CORE =
-  '(?:api[_-]?(?:key|token|secret)|secret[_-]?(?:key|token)|client[_-]?secret|app[_-]?secret|jwt[_-]?secret|signing[_-]?secret|webhook[_-]?secret|private[_-]?key|access[_-]?(?:key|token)|auth[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token|encryption[_-]?key|master[_-]?key|passphrase|passwd|password|密码|口令|密钥)'
+  '(?:api[_-]?(?:key|token|secret)|secret[_-]?(?:key|token)|client[_-]?secret|app[_-]?secret|jwt[_-]?secret|signing[_-]?secret|webhook[_-]?secret|private[_-]?key|access[_-]?(?:key|token)|auth[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token|encryption[_-]?key|master[_-]?key|passphrase|passwd|password|secret|token|密码|口令|密钥)'
 
 /** 引号内 ASCII 可打印凭据值（允许 `!@#$%^&*` 等口令特殊字符，排除空白、引号、反斜杠与中文散文）。 */
 const QUOTED_CRED_VALUE = '[!#$%&()*+,\\-./0-9:;<=>?@A-Z[\\]^_`a-z{|}~]{8,}'
@@ -100,23 +178,55 @@ const QUOTED_CRED_VALUE = '[!#$%&()*+,\\-./0-9:;<=>?@A-Z[\\]^_`a-z{|}~]{8,}'
 /** 未加引号的凭据值（允许常见口令特殊字符，停在空白/引号/逗号/括号前）。 */
 const BARE_CRED_VALUE = '[A-Za-z0-9_\\-./+=!@#$%^&*~?]{8,}'
 
+// 键名前缀必须带左边界与 64 字符上限，避免长无分隔串触发 O(n^2) 回溯；同时兼容二次转义 `\"`。
 const ASSIGNED_QUOTED_RE = new RegExp(
-  `(["']?[A-Za-z0-9_.-]*${CREDENTIAL_KEY_CORE}["']?\\s*[:=]\\s*)(["'])(?!\\[凭据已脱敏\\])(${QUOTED_CRED_VALUE})\\2`,
+  `((?:\\\\?["'])?(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,64}${CREDENTIAL_KEY_CORE})(?:\\\\?["'])?\\s*[:=]\\s*)(\\\\?)(["'])(?!\\[凭据已脱敏\\])(${QUOTED_CRED_VALUE})\\3\\4`,
   'gi',
 )
 
 const ASSIGNED_BARE_RE = new RegExp(
-  `([A-Za-z0-9_.-]*${CREDENTIAL_KEY_CORE}\\s*[:=]\\s*)(?!["'])(?!\\[凭据已脱敏\\])(${BARE_CRED_VALUE})`,
+  `((?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,64}${CREDENTIAL_KEY_CORE})\\s*[:=]\\s*)(?!\\\\?["'])(?!\\[凭据已脱敏\\])(${BARE_CRED_VALUE})`,
   'gi',
 )
+
+function isSensitiveAssignedPair(keyName, value) {
+  if (isNonSensitiveKeyName(keyName)) return false
+  if (isBenignPlaceholderValue(value)) return false
+  return true
+}
+
+function hasAssignedCredential(text) {
+  ASSIGNED_QUOTED_RE.lastIndex = 0
+  let match
+  while ((match = ASSIGNED_QUOTED_RE.exec(text)) !== null) {
+    if (isSensitiveAssignedPair(match[2], match[5])) return true
+  }
+  ASSIGNED_BARE_RE.lastIndex = 0
+  while ((match = ASSIGNED_BARE_RE.exec(text)) !== null) {
+    if (isSensitiveAssignedPair(match[2], match[3])) return true
+  }
+  return false
+}
+
+function maskAssignedCredentials(text) {
+  const afterQuoted = text.replace(ASSIGNED_QUOTED_RE, (full, prefix, keyName, esc, quote, val) => {
+    if (!isSensitiveAssignedPair(keyName, val)) return full
+    return `${prefix}${esc}${quote}[凭据已脱敏]${esc}${quote}`
+  })
+  return afterQuoted.replace(ASSIGNED_BARE_RE, (full, prefix, keyName, val) => {
+    if (!isSensitiveAssignedPair(keyName, val)) return full
+    return `${prefix}[凭据已脱敏]`
+  })
+}
 
 const PRIVATE_KEY_HEADER = '-----BEGIN (?:(?:[A-Z ]+ )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----'
 const PRIVATE_KEY_FOOTER = '-----END (?:(?:[A-Z ]+ )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----'
 const PRIVATE_KEY_SCAN_RE = new RegExp(PRIVATE_KEY_HEADER)
 const PRIVATE_KEY_FULL_RE = new RegExp(`${PRIVATE_KEY_HEADER}[\\s\\S]*?${PRIVATE_KEY_FOOTER}`, 'g')
-// 无 END 的截断私钥：遇到未转义引号（JSON/字符串边界）即停，避免吞掉后续 JSON 字段。
+// 无 END 的截断私钥：只吃掉紧随其后的 PEM/PGP 头部行与整行 Base64 密文，
+// 遇 JSON 引号或普通正文行即停，不吞掉后续字段与对话正文。
 const PRIVATE_KEY_TRUNCATED_RE = new RegExp(
-  `${PRIVATE_KEY_HEADER}(?:(?!(?:-----END |(?<!\\\\)["']))[\\s\\S])*`,
+  `${PRIVATE_KEY_HEADER}(?:(?:\\r?\\n|\\\\r\\\\n|\\\\n)(?:(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash|MessageID):[^\\r\\n"']{0,120}|(?:\\r?\\n|\\\\r\\\\n|\\\\n)?[A-Za-z0-9+/=]{1,4096}(?=$|\\r|\\n|\\\\r\\\\n|\\\\n|\\\\?["'])))*`,
   'g',
 )
 
@@ -221,28 +331,26 @@ const SECRET_RULES = [
   {
     id: 'basic-auth',
     confidence: 'high',
-    scan: /\bAuthorization["']?\s*[:=]\s*["']?Basic\s+(?!\[凭据已脱敏\])[A-Za-z0-9+/]{8,}={0,2}/i,
+    scan: /\bAuthorization(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?Basic\s+(?!\[凭据已脱敏\])[A-Za-z0-9+/]{8,}={0,2}/i,
     mask: text => text.replace(
-      /\b(Authorization["']?\s*[:=]\s*["']?Basic\s+)(?!\[凭据已脱敏\])[A-Za-z0-9+/]{8,}={0,2}/gi,
+      /\b(Authorization(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?Basic\s+)(?!\[凭据已脱敏\])[A-Za-z0-9+/]{8,}={0,2}/gi,
       '$1[凭据已脱敏]',
     ),
   },
   {
     id: 'cookie-header',
     confidence: 'high',
-    scan: /\b(?:Set-)?Cookie["']?\s*[:=]\s*["']?(?!\[凭据已脱敏\])[^\r\n"'=]{1,64}=[^\r\n"']{8,}/i,
+    scan: /\b(?:Set-)?Cookie(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?!\[凭据已脱敏\])[^\r\n"'=\\]{1,64}=[^\r\n"'\\]{8,}/i,
     mask: text => text.replace(
-      /\b((?:Set-)?Cookie["']?\s*[:=]\s*["']?)(?!\[凭据已脱敏\])[^\r\n"'=]{1,64}=[^\r\n"']{8,}/gi,
+      /\b((?:Set-)?Cookie(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)(?!\[凭据已脱敏\])[^\r\n"'=\\]{1,64}=[^\r\n"'\\]{8,}/gi,
       '$1[凭据已脱敏]',
     ),
   },
   {
     id: 'assigned-credential',
     confidence: 'high',
-    scan: new RegExp(`${ASSIGNED_QUOTED_RE.source}|${ASSIGNED_BARE_RE.source}`, 'i'),
-    mask: text => text
-      .replace(ASSIGNED_QUOTED_RE, '$1$2[凭据已脱敏]$2')
-      .replace(ASSIGNED_BARE_RE, '$1[凭据已脱敏]'),
+    scan: hasAssignedCredential,
+    mask: maskAssignedCredentials,
   },
   {
     id: 'long-hex',
@@ -258,38 +366,26 @@ const SECRET_RULES = [
 
 const HIGH_CONFIDENCE_RULES = SECRET_RULES.filter(rule => rule.confidence === 'high')
 
-/** 结构化参数里明确不是凭据的配置/统计键名白名单。 */
-const NON_SENSITIVE_ARG_KEYS = new Set([
-  'secretpolicy',
-  'maxtokens',
-  'maxoutputtokens',
-  'maxinputtokens',
-  'inputtokens',
-  'outputtokens',
-  'totaltokens',
-  'reasoningtokens',
-  'cachereadtokens',
-  'cachewritetokens',
-  'budgetmaxtokenspersession',
-  'budgetmaxtokensperday',
-  'requesttoken',
-  'cancellationtoken',
-  'pwd',
-])
+function normalizeArgKey(key) {
+  return key
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase()
+}
 
-const SENSITIVE_ARG_KEY_RE = /(?:^|[_.-])(?:password|passwd|passphrase|pgpassword|secret|token|api[_-]?key|private[_-]?key|access[_-]?key|encryption[_-]?key|master[_-]?key|authorization|cookie|set[_-]?cookie|x[_-]?api[_-]?key|x[_-]?auth[_-]?token)$|(?:密码|口令|密钥)$/i
+const SENSITIVE_ARG_KEY_RE =
+  /(?:^|[_.-])(?:passwords?|passwd|passphrases?|pgpassword|secrets?|tokens?|api[_-]?keys?|secret[_-]?keys?|private[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|master[_-]?keys?|authorization|cookies?|set[_-]?cookie|x[_-]?api[_-]?keys?|x[_-]?auth[_-]?tokens?)$|(?:密码|口令|密钥)$/i
 
 /**
- * 判断结构化 JSON 参数的键名是否代表凭据字段。
+ * 判断结构化 JSON 参数的键名是否代表凭据字段（兼容 camelCase、snake_case、kebab-case 与复数形态）。
  * @param {string} key 对象键名。
  * @returns {boolean} 是否敏感键名。
  */
 export function isSensitiveArgKey(key) {
   if (typeof key !== 'string' || key.trim() === '') return false
-  const trimmed = key.trim()
-  const compact = trimmed.toLowerCase().replace(/[_-]/g, '')
-  if (NON_SENSITIVE_ARG_KEYS.has(compact)) return false
-  return SENSITIVE_ARG_KEY_RE.test(trimmed)
+  if (isNonSensitiveKeyName(key)) return false
+  return SENSITIVE_ARG_KEY_RE.test(normalizeArgKey(key))
 }
 
 /**
@@ -304,8 +400,13 @@ export function scrubText(text) {
   return out
 }
 
+function testRule(rule, text) {
+  return typeof rule.scan === 'function' ? rule.scan(text) : rule.scan.test(text)
+}
+
 /**
  * 扫描疑似凭据（含低置信类别，如 32+ 十六进制串与内网 IP）。
+ * @deprecated 外发阻断闸门请使用 `scanHighConfidenceSecrets`，避免误拦 Git SHA 与本机 IP。
  * @param {string} text 待扫描文本。
  * @returns {string[]} 命中的类别 id（去重）。
  */
@@ -313,7 +414,7 @@ export function scanSecrets(text) {
   if (typeof text !== 'string' || text.length === 0) return []
   const hits = []
   for (const rule of SECRET_RULES) {
-    if (rule.scan.test(text)) hits.push(rule.id)
+    if (testRule(rule, text)) hits.push(rule.id)
   }
   return hits
 }
@@ -327,7 +428,7 @@ export function scanHighConfidenceSecrets(text) {
   if (typeof text !== 'string' || text.length === 0) return []
   const hits = []
   for (const rule of HIGH_CONFIDENCE_RULES) {
-    if (rule.scan.test(text)) hits.push(rule.id)
+    if (testRule(rule, text)) hits.push(rule.id)
   }
   return hits
 }
@@ -363,76 +464,116 @@ export function sanitizeText(text, options = {}) {
 }
 
 const MAX_STRUCTURED_DEPTH = 12
+const MAX_STRUCTURED_NODES = 2_000
 
 /**
- * 递归扫描结构化工具参数中的高置信凭据（同时按键名与未转义字符串值判断）。
+ * 递归扫描结构化工具参数中的高置信凭据（同时按键名子树、未转义字符串与数值凭据判断）。
  * @param {unknown} value 结构化参数值。
  * @returns {string[]} 命中的高置信类别 id（去重）。
  */
 export function scanStructuredSecrets(value) {
   const hits = new Set()
-  const seen = new WeakSet()
+  const ancestors = new WeakSet()
+  let visitedNodes = 0
 
-  const walk = (node, key, depth) => {
-    if (depth > MAX_STRUCTURED_DEPTH || node === null || node === undefined) return
+  const walk = (node, key, depth, inSensitive) => {
+    if (node === null || node === undefined) return
+    if (depth > MAX_STRUCTURED_DEPTH) {
+      hits.add('structure-too-deep')
+      return
+    }
+    const sensitiveHere = inSensitive || isSensitiveArgKey(key)
     if (typeof node === 'string') {
-      const trimmed = node.trim()
-      if (trimmed.length === 0) return
-      if (isSensitiveArgKey(key) && trimmed !== '[凭据已脱敏]' && trimmed !== '[私钥已脱敏]') {
-        hits.add('assigned-credential')
+      if (node.trim().length === 0) return
+      if (sensitiveHere && !isBenignPlaceholderValue(node)) {
+        hits.add(PRIVATE_KEY_SCAN_RE.test(node) ? 'private-key' : 'assigned-credential')
       }
       for (const id of scanHighConfidenceSecrets(node)) hits.add(id)
       return
     }
-    if (typeof node !== 'object') return
-    if (seen.has(node)) return
-    seen.add(node)
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item, '', depth + 1)
+    if (typeof node === 'number' || typeof node === 'bigint') {
+      if (sensitiveHere) hits.add('assigned-credential')
       return
     }
-    for (const [childKey, childVal] of Object.entries(node)) {
-      walk(childVal, childKey, depth + 1)
+    if (typeof node !== 'object') return
+    if (ancestors.has(node)) return
+    visitedNodes += 1
+    if (visitedNodes > MAX_STRUCTURED_NODES) {
+      hits.add('structure-too-large')
+      return
+    }
+    ancestors.add(node)
+    try {
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item, '', depth + 1, sensitiveHere)
+        return
+      }
+      for (const [childKey, childVal] of Object.entries(node)) {
+        walk(childVal, childKey, depth + 1, sensitiveHere)
+      }
+    } finally {
+      ancestors.delete(node)
     }
   }
 
-  walk(value, '', 0)
+  walk(value, '', 0, false)
   return [...hits]
 }
 
 /**
- * 递归净化结构化工具参数（不修改原对象）：在序列化为 JSON 前直接处理未转义字符串与敏感键。
+ * 递归净化结构化工具参数（不修改原对象）：在序列化为 JSON 前直接处理未转义字符串、敏感键子树与数值凭据。
  * @param {unknown} value 结构化参数值。
- * @param {{mask?: boolean, scrub?: boolean}} [options] 处理选项。
+ * @param {{mask?: boolean, scrub?: boolean, maxStringBytes?: number}} [options] 处理选项。
  * @returns {unknown} 净化后的新结构。
  */
 export function sanitizeStructuredValue(value, options = {}) {
   const mask = options.mask !== false
   const scrub = options.scrub !== false
-  const seen = new WeakSet()
+  const maxStringBytes = Number.isFinite(options.maxStringBytes) && options.maxStringBytes > 0
+    ? Math.floor(options.maxStringBytes)
+    : 0
+  const ancestors = new WeakSet()
+  let visitedNodes = 0
 
-  const walk = (node, key, depth) => {
-    if (depth > MAX_STRUCTURED_DEPTH || node === null || node === undefined) return node
+  const walk = (node, key, depth, inSensitive) => {
+    if (node === null || node === undefined) return node
+    if (depth > MAX_STRUCTURED_DEPTH) return '[结构过深已省略]'
+    const sensitiveHere = inSensitive || isSensitiveArgKey(key)
     if (typeof node === 'string') {
-      if (mask && isSensitiveArgKey(key) && node.trim().length > 0) {
+      if (mask && sensitiveHere && !isBenignPlaceholderValue(node)) {
         return PRIVATE_KEY_SCAN_RE.test(node) ? '[私钥已脱敏]' : '[凭据已脱敏]'
       }
-      return sanitizeText(node, { mask, scrub })
+      let target = node
+      if (maxStringBytes > 0 && target.length > maxStringBytes / 3 && Buffer.byteLength(target, 'utf8') > maxStringBytes) {
+        const clipped = cutToBytes(target, maxStringBytes)
+        target = clipped.truncated ? `${clipped.text}…[truncated]` : clipped.text
+      }
+      return sanitizeText(target, { mask, scrub })
+    }
+    if (typeof node === 'number' || typeof node === 'bigint') {
+      if (mask && sensitiveHere) return '[凭据已脱敏]'
+      return node
     }
     if (typeof node !== 'object') return node
-    if (seen.has(node)) return '[circular]'
-    seen.add(node)
-    if (Array.isArray(node)) {
-      return node.map(item => walk(item, '', depth + 1))
+    if (ancestors.has(node)) return '[circular]'
+    visitedNodes += 1
+    if (visitedNodes > MAX_STRUCTURED_NODES) return '[结构过大已省略]'
+    ancestors.add(node)
+    try {
+      if (Array.isArray(node)) {
+        return node.map(item => walk(item, '', depth + 1, sensitiveHere))
+      }
+      const out = {}
+      for (const [childKey, childVal] of Object.entries(node)) {
+        out[childKey] = walk(childVal, childKey, depth + 1, sensitiveHere)
+      }
+      return out
+    } finally {
+      ancestors.delete(node)
     }
-    const out = {}
-    for (const [childKey, childVal] of Object.entries(node)) {
-      out[childKey] = walk(childVal, childKey, depth + 1)
-    }
-    return out
   }
 
-  return walk(value, '', 0)
+  return walk(value, '', 0, false)
 }
 
 /**

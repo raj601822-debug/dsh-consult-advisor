@@ -303,4 +303,216 @@ test('prepareAdvisorOutbound：工具参数脱敏、block 拦截、redactBeforeS
     advisorMode: 'review',
   })
   assert.equal(compactBlocked.blocked, true, 'compact 截断前应先扫描结构化参数，不能放过 400B 后的凭据')
+
+  const compactMasked = prepareAdvisorOutbound(longConv.messages, {
+    contextMode: 'compact',
+    secretPolicy: 'mask',
+    redactBeforeSend: true,
+    maxConversationBytes: 120_000,
+    maxOutputTokens: 2048,
+    phase: 'final',
+    advisorMode: 'review',
+  })
+  assert.equal(compactMasked.blocked, false)
+  assert.doesNotMatch(compactMasked.payloadText, /Alice|abcdef1234567890abcd/)
+})
+
+test('复审回归：P0-1 长串 ReDoS 线性耗时与 120KB write 参数端到端不阻塞', () => {
+  const longToken = 'a'.repeat(120_000)
+  const longDots = 'a.'.repeat(30_000)
+
+  const t0 = performance.now()
+  assert.equal(maskSecrets(longToken), longToken)
+  assert.deepEqual(scanHighConfidenceSecrets(longToken), [])
+  assert.equal(scrubText(longDots), longDots)
+  const pureMs = performance.now() - t0
+  assert.ok(pureMs < 500, `纯函数 120KB 长串应保持线性耗时，实测 ${pureMs.toFixed(1)}ms`)
+
+  const conv = buildConversation([
+    { type: 'user/message', seq: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '写大文件' }] } },
+    {
+      type: 'tool/call',
+      seq: 2,
+      data: { callId: 'w1', name: 'write', arguments: { path: 'out.bin', content: longToken } },
+    },
+    { type: 'tool/result', seq: 3, data: { message: { source: { kind: 'tool', callId: 'w1' }, content: [{ type: 'text', text: 'ok' }] } } },
+  ])
+  const t1 = performance.now()
+  const masked = prepareAdvisorOutbound(conv.messages, {
+    contextMode: 'full',
+    secretPolicy: 'mask',
+    redactBeforeSend: true,
+    maxConversationBytes: 120_000,
+    maxOutputTokens: 2048,
+    phase: 'final',
+    advisorMode: 'review',
+  })
+  const blocked = prepareAdvisorOutbound(conv.messages, {
+    contextMode: 'full',
+    secretPolicy: 'block',
+    redactBeforeSend: true,
+    maxConversationBytes: 120_000,
+    maxOutputTokens: 2048,
+    phase: 'final',
+    advisorMode: 'review',
+  })
+  const e2eMs = performance.now() - t1
+  assert.equal(masked.blocked, false)
+  assert.equal(blocked.blocked, false)
+  assert.ok(e2eMs < 500, `120KB write 参数端到端应 <500ms，实测 ${e2eMs.toFixed(1)}ms`)
+})
+
+test('复审回归：P0-2/P0-3 敏感键数组/嵌套子树、复数键与 camelCase 键全覆盖', () => {
+  const camelAndSnakeKeys = [
+    'accessToken', 'refreshToken', 'authToken', 'sessionToken', 'bearerToken',
+    'clientSecret', 'appSecret', 'jwtSecret', 'signingSecret', 'webhookSecret',
+    'apiToken', 'apiSecret', 'secretKey', 'secretToken', 'secret_key',
+    'passwords', 'secrets', 'tokens', 'apiKeys',
+  ]
+  for (const key of camelAndSnakeKeys) {
+    assert.equal(isSensitiveArgKey(key), true, `应识别敏感键 ${key}`)
+  }
+  const safeKeys = [
+    'pwd', 'maxTokens', 'secretPolicy', 'tokenCount',
+    'requestToken', 'cancellationToken', 'pageToken', 'nextPageToken',
+    'promptTokens', 'completionTokens',
+  ]
+  for (const key of safeKeys) {
+    assert.equal(isSensitiveArgKey(key), false, `不应误判非敏感键 ${key}`)
+  }
+
+  const structuredCases = [
+    { name: '数组敏感键', args: { token: ['hunter2hunter2'] }, secret: 'hunter2hunter2' },
+    { name: '嵌套对象 password', args: { password: { value: 'hunter2hunter2' } }, secret: 'hunter2hunter2' },
+    { name: '嵌套对象 api_key', args: { api_key: { primary: 'abcdef1234567890abcd' } }, secret: 'abcdef1234567890abcd' },
+    { name: '复数键 passwords', args: { passwords: ['hunter2hunter2'] }, secret: 'hunter2hunter2' },
+    { name: 'camelCase accessToken', args: { accessToken: 'abcdef1234567890abcdef' }, secret: 'abcdef1234567890abcdef' },
+    { name: '敏感键下 32 位 hex', args: { apiSecret: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4' }, secret: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4' },
+  ]
+  for (const { name, args, secret } of structuredCases) {
+    const conv = buildConversation([
+      { type: 'user/message', seq: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: name }] } },
+      { type: 'tool/call', seq: 2, data: { callId: 'c1', name: 'http', arguments: args } },
+      { type: 'tool/result', seq: 3, data: { message: { source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'ok' }] } } },
+    ])
+    const masked = prepareAdvisorOutbound(conv.messages, {
+      contextMode: 'full',
+      secretPolicy: 'mask',
+      redactBeforeSend: true,
+      maxConversationBytes: 120_000,
+      maxOutputTokens: 2048,
+      phase: 'final',
+      advisorMode: 'review',
+    })
+    assert.equal(masked.blocked, false, `${name} 在 mask 模式下应放行`)
+    assert.ok(!masked.payloadText.includes(secret), `${name} 在 mask 模式下不得外泄明文`)
+    assert.ok(masked.payloadText.includes('[凭据已脱敏]'), `${name} 应替换为脱敏占位符`)
+
+    const blocked = prepareAdvisorOutbound(conv.messages, {
+      contextMode: 'full',
+      secretPolicy: 'block',
+      redactBeforeSend: true,
+      maxConversationBytes: 120_000,
+      maxOutputTokens: 2048,
+      phase: 'final',
+      advisorMode: 'review',
+    })
+    assert.equal(blocked.blocked, true, `${name} 在 block 模式下应整包拦截`)
+  }
+})
+
+test('复审回归：P1-1 深度超限 fail-closed、P1-4 DAG 别名不误判与原对象零修改', () => {
+  // 深度 14 含明文秘密：block 拦截、mask 降级为占位且零泄露
+  let deep = { password: 'hunter2hunter2' }
+  for (let i = 0; i < 14; i += 1) deep = { nested: deep }
+  assert.ok(scanStructuredSecrets(deep).includes('structure-too-deep'))
+  const deepCleaned = JSON.stringify(sanitizeStructuredValue(deep))
+  assert.ok(deepCleaned.includes('[结构过深已省略]'))
+  assert.ok(!deepCleaned.includes('hunter2hunter2'))
+
+  // DAG 共享引用不被误判为 [circular]，且原对象未被修改
+  const shared = { path: 'C:\\Users\\Alice\\a.txt', password: 'hunter2hunter2' }
+  const dag = { a: shared, b: shared, c: { d: shared } }
+  const snapshotBefore = JSON.stringify(dag)
+  const cleanedDag = sanitizeStructuredValue(dag)
+  assert.equal(JSON.stringify(dag), snapshotBefore, 'sanitizeStructuredValue 不得修改原对象')
+  const dagJson = JSON.stringify(cleanedDag)
+  assert.ok(!dagJson.includes('[circular]'), 'DAG 共享引用不应误报 [circular]')
+  assert.ok(!dagJson.includes('Alice') && !dagJson.includes('hunter2hunter2'))
+
+  // 真正循环引用仍能安全终止并标记 [circular]
+  const cyc = { name: 'loop' }
+  cyc.self = cyc
+  assert.equal(sanitizeStructuredValue(cyc).self, '[circular]')
+})
+
+test('复审回归：P1-2 裸 token/secret 与 URL query、P1-3 二次转义 JSON、P2 纯文本截断 PEM', () => {
+  const samples = [
+    { input: 'token: abcdef1234567890abcdef', secret: 'abcdef1234567890abcdef' },
+    { input: 'secret=abcdef1234567890abcdef', secret: 'abcdef1234567890abcdef' },
+    { input: 'GET https://api.example.com/v1?token=abcdef1234567890abcdef', secret: 'abcdef1234567890abcdef' },
+    { input: 'curl -d \'{\\"password\\":\\"hunter2hunter2\\",\\"token\\":\\"abcdef1234567890abcdef\\"}\'', secret: 'hunter2hunter2' },
+  ]
+  for (const { input, secret } of samples) {
+    assert.ok(scanHighConfidenceSecrets(input).length > 0, `应检出：${input}`)
+    const masked = maskSecrets(input)
+    assert.ok(!masked.includes(secret), `应打码：${input} -> ${masked}`)
+    assert.deepEqual(scanHighConfidenceSecrets(masked), [], `单源不变量应成立：${masked}`)
+  }
+
+  // 非敏感键与占位值在文本侧同样不误伤
+  assert.equal(maskSecrets('requestToken: abcdef1234567890abcdef'), 'requestToken: abcdef1234567890abcdef')
+  assert.equal(maskSecrets('pageToken=abcdef1234567890abcdef'), 'pageToken=abcdef1234567890abcdef')
+  assert.equal(maskSecrets('key=abcdef1234567890abcdef'), 'key=abcdef1234567890abcdef')
+  assert.equal(maskSecrets('secret="disabled"'), 'secret="disabled"')
+  assert.deepEqual(scanHighConfidenceSecrets('requestToken: abcdef1234567890abcdef'), [])
+  assert.deepEqual(scanHighConfidenceSecrets('secret="disabled"'), [])
+
+  // P2：纯文本截断 PEM / PGP 只替换密钥体，不吞掉后续正文行
+  const plainTruncatedPem = '-----BEGIN OPENSSH PRIVATE KEY-----\nMIIEowIBAAKCAQEA\nno-end-here'
+  assert.equal(maskSecrets(plainTruncatedPem), '[私钥已脱敏]\nno-end-here')
+  const plainTruncatedPgp = '-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\nlQOYBF1234==\n\nPlease help fix this'
+  assert.equal(maskSecrets(plainTruncatedPgp), '[私钥已脱敏]\n\nPlease help fix this')
+})
+
+test('复审回归：P1-5 数值凭据/BigInt 与 P1-6 良性占位值白名单', () => {
+  // 数值/BigInt 凭据应打码并触发 block；布尔配置开关不误拦
+  assert.deepEqual(sanitizeStructuredValue({ password: 12345678, token: false, useAuthToken: true }), {
+    password: '[凭据已脱敏]',
+    token: false,
+    useAuthToken: true,
+  })
+  assert.ok(scanStructuredSecrets({ password: 12345678 }).includes('assigned-credential'))
+  assert.ok(scanStructuredSecrets({ pin_password: 9007199254740993n }).includes('assigned-credential'))
+  assert.deepEqual(scanStructuredSecrets({ token: false, useAuthToken: true }), [])
+
+  // BigInt 非敏感参数不再静默丢失整条 Args 行
+  const bigConv = buildConversation([
+    { type: 'user/message', seq: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '查询大整数' }] } },
+    { type: 'tool/call', seq: 2, data: { callId: 'b1', name: 'query', arguments: { id: 9007199254740993n, ok: true } } },
+    { type: 'tool/result', seq: 3, data: { message: { source: { kind: 'tool', callId: 'b1' }, content: [{ type: 'text', text: 'done' }] } } },
+  ])
+  const bigOut = prepareAdvisorOutbound(bigConv.messages, {
+    contextMode: 'full',
+    secretPolicy: 'block',
+    redactBeforeSend: true,
+    maxConversationBytes: 120_000,
+    maxOutputTokens: 2048,
+    phase: 'final',
+    advisorMode: 'review',
+  })
+  assert.equal(bigOut.blocked, false)
+  assert.ok(bigOut.payloadText.includes('9007199254740993'), 'BigInt 参数应保留在 Args 中而非整条丢弃')
+
+  // P1-6：敏感键上的良性占位值既不损伤上下文也不触发 block 误拦
+  const benignArgs = {
+    token: 'none',
+    authorization: 'none',
+    password: '***',
+    cookie: 'disabled',
+    secret: 'false',
+    api_key: '${OPENAI_API_KEY}',
+  }
+  assert.deepEqual(scanStructuredSecrets(benignArgs), [])
+  assert.deepEqual(sanitizeStructuredValue(benignArgs), benignArgs)
 })

@@ -14,7 +14,7 @@ import { ADVISOR_REVIEW_OPENING_TAG } from './review.js'
 const MAX_MESSAGE_BYTES = 24_000
 
 /** 单条工具调用参数最多保留的字节（避免整文件写入参数撑爆窗口）。 */
-const MAX_TOOL_ARGS_BYTES = 2_000
+export const MAX_TOOL_ARGS_BYTES = 2_000
 
 /** compact 模式下早期只读工具调用参数最多保留的字节。 */
 const COMPACT_TOOL_ARGS_BYTES = 400
@@ -153,6 +153,10 @@ export function parseToolArgs(rawArgs) {
   return undefined
 }
 
+function jsonArgReplacer(_key, value) {
+  return typeof value === 'bigint' ? value.toString() : value
+}
+
 /**
  * 把 `tool/call` 的调用参数归一化为紧凑文本；空对象 `{}` 或空值返回空串。
  * @param {unknown} rawArgs 原始 arguments 字段。
@@ -170,14 +174,14 @@ export function formatToolArgs(rawArgs, maxBytes = MAX_TOOL_ARGS_BYTES) {
       if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length === 0) {
         return ''
       }
-      normalized = JSON.stringify(parsed)
+      normalized = JSON.stringify(parsed, jsonArgReplacer)
     } catch {
       normalized = trimmed
     }
   } else if (typeof rawArgs === 'object') {
     if (!Array.isArray(rawArgs) && Object.keys(rawArgs).length === 0) return ''
     try {
-      normalized = JSON.stringify(rawArgs)
+      normalized = JSON.stringify(rawArgs, jsonArgReplacer)
     } catch {
       return ''
     }
