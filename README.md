@@ -121,6 +121,10 @@ rewrite its reply; if the advisor has nothing to say (`NO_CONCERNS`), it stays s
 - **Reads the host model catalog**: `/advisor models` lists the providers and models this host currently supports (read engine-side through `ctx.llm` — the same data the desktop picker uses).
 - **Cross-vendor multimodal fallback**: if the advisor model does not support images, the payload is downgraded to text and retried once.
 - **Lightweight runtime stats**: the settings "Runtime stats" card and `/advisor status` show call counts, success/failure, average latency and cumulative tokens (metadata only, no message text).
+- **Decision log**: every call's metadata is written to `$DSH_HOME/consult-advisor/decisions.jsonl` — timestamp, session, channel, outcome, latency, tokens and the first 12 hex digits of the advice's SHA-256. **Neither the advice text nor any conversation content is written**; the file rotates by size and keeps 3 files by default, and the log can be switched off in the settings.
+- **Adoption inference**: what the main model does after delivery decides whether the advice counted — a mutating action records `write`, a rewrite after a final review records `rewrite`, and a turn that ends without either records `none`.
+- **Budget gate**: per-session and per-day caps on advisor calls (0 = unlimited); crossing a cap stops sending rather than blocking only the next call, the daily cap survives restarts, and the status panel says when sending stopped.
+- **Effectiveness report**: `npm run report` summarizes the NO_CONCERNS rate, delivery rate, p50/p90 latency, tokens per delivered advice, adoption rate and a per-channel breakdown, with the final-review increment called out separately.
 - **Zero-dependency modular frontend**: sources under `client-src/` are assembled into a single `client.js` by a dependency-free script.
 
 ## DSH Go (phone)
@@ -169,12 +173,16 @@ See [SECURITY.md](.github/SECURITY.md) for details.
 | `reviewEverySteps` | Yes | Patrol interval for `proactive`, default `10` (1–100) |
 | `finalReview` | Yes | Final review before delivery, default `true` (upstream 0.8.5 final review) |
 | `scope` / `mainModels` | Yes | `all` or `selected` (only listed main models) |
+| `decisionLogEnabled` | Yes | Decision log switch, default `true` (metadata only, never text) |
+| `budgetMaxCallsPerSession` / `budgetMaxCallsPerDay` | Yes | Per-session / per-day advisor call caps, `0` = unlimited |
 | `pilotPreset` | No (patch) | Pilot preset; empty means no filtering |
 | `maxConversationBytes` / `maxEvents` | No (patch) | Conversation byte budget / local event window limit |
 | `redactBeforeSend` / `secretPolicy` | No (patch) | Redaction switch and credential policy |
 | `contextMode` / `reviewProfile` | No (patch) | `full` / `compact`; `general` / `security` |
 | `confirmBeforeSend` | No (patch) | Per-send confirmation preview |
 | `routeContract` / `routeTransport` / `routeSandbox` | No (patch) | Single-dispatch contract, CLI transport pinning, sandbox toggle |
+| `decisionLogPath` / `decisionLogMaxBytes` / `decisionLogMaxFiles` | No (patch) | Log path and rotation thresholds |
+| `budgetMaxTokensPerSession` / `budgetMaxTokensPerDay` | No (patch) | Per-session / per-day advisor token caps, `0` = unlimited |
 
 ## Contributing
 

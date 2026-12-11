@@ -119,6 +119,10 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 - **读取宿主模型目录**：`/advisor models` 列出这个宿主当前支持的 provider / model（引擎侧读 `ctx.llm`，与桌面端选择器同一份数据）。
 - **跨厂商多模态降级**：顾问模型不支持图像时自动剥离图片并降级纯文本重试一次。
 - **轻量运行统计**：设置页「本次运行统计」卡片与 `/advisor status` 展示调用次数、成败、平均耗时与累计 token 用量（纯元数据，不记录正文）。
+- **决策日志**：每次介入的元数据写入 `$DSH_HOME/consult-advisor/decisions.jsonl`——时间、会话、通道、结局、耗时、token 与建议正文的 SHA-256 前 12 位。**正文与任何对话内容都不落盘**；按字节轮转，默认保留 3 个文件，可在设置里关掉。
+- **采纳推断**：建议送达之后主模型做了什么，决定这条建议算不算数——做了写类操作记 `write`，收尾审阅后改写了回复记 `rewrite`，回合结束仍无信号记 `none`。
+- **预算闸门**：会话内与每日的顾问调用次数上限（0 = 不限）；越线后**持续停发**，每日上限跨会话、跨重启有效，状态面板会提示已停发。
+- **效果报告**：`npm run report` 从决策日志汇总 NO_CONCERNS 率、送达率、p50/p90 时延、单建议 token、采纳率与分通道明细，并单列「终审增量」。
 - **零依赖模块化前端**：`client-src/` 下的源码模块由零依赖脚本生成单文件 `client.js`。
 
 ## DSH Go 手机端
@@ -168,12 +172,16 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 | `reviewEverySteps` | 是 | `proactive` 巡检间隔，默认 `10`（1–100） |
 | `finalReview` | 是 | 交付前收尾审阅开关，默认 `true`（上游 0.8.5 final review） |
 | `scope` / `mainModels` | 是 | `all` 或 `selected`（仅指定主模型） |
+| `decisionLogEnabled` | 是 | 决策日志开关，默认 `true`（只记元数据，不记正文） |
+| `budgetMaxCallsPerSession` / `budgetMaxCallsPerDay` | 是 | 会话内 / 每日的顾问调用次数上限，`0` = 不限 |
 | `pilotPreset` | 否（patch） | 试点 preset；空串表示不筛选 |
 | `maxConversationBytes` / `maxEvents` | 否（patch） | 对话字节预算 / 本地事件窗口上限 |
 | `redactBeforeSend` / `secretPolicy` | 否（patch） | 脱敏开关与凭据策略 |
 | `contextMode` / `reviewProfile` | 否（patch） | `full` / `compact`；`general` / `security` |
 | `confirmBeforeSend` | 否（patch） | 逐次确认预览 |
 | `routeContract` / `routeTransport` / `routeSandbox` | 否（patch） | 单次派发契约、CLI 传输钉死、沙箱开关 |
+| `decisionLogPath` / `decisionLogMaxBytes` / `decisionLogMaxFiles` | 否（patch） | 日志路径与轮转阈值 |
+| `budgetMaxTokensPerSession` / `budgetMaxTokensPerDay` | 否（patch） | 会话内 / 每日的顾问 token 上限，`0` = 不限 |
 
 ## 参与维护
 

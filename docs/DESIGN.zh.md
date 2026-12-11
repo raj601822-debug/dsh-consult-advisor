@@ -30,7 +30,7 @@
 
 1. **`pilotPreset: 'standard'` 挡住了其他 preset**：现已改为空串（不筛选 preset）。
 2. **三条入口缺二且 `/advisor` 静默失效**：`commands` 已写入 `inject`，并补齐 `client.js` 设置页与模型菜单入口。
-3. **缺少可写活配置**：已导出 `Config`（12 个 `.volatile()` 字段：`enabled`、`route`、`provider`、`model`、`reasoningEffort`、`strategy`、`reviewEverySteps`、`scope`、`finalReview`、`finalReviewInterimMode`、`finalReviewProactiveFallback`、`mainModels`），修改即时生效、无需重启。
+3. **缺少可写活配置**：已导出 `Config`（15 个 `.volatile()` 字段：`enabled`、`route`、`provider`、`model`、`reasoningEffort`、`strategy`、`reviewEverySteps`、`scope`、`finalReview`、`finalReviewInterimMode`、`finalReviewProactiveFallback`、`mainModels`、`decisionLogEnabled`、`budgetMaxCallsPerSession`、`budgetMaxCallsPerDay`），修改即时生效、无需重启。
 
 ---
 
@@ -117,3 +117,9 @@
   - **三类交付分口径**：`classifyTurnDelivery()` 扩为 `final` / `answer` / `interim`；全只读且未声称改动产物的回合走 `REVIEW_NOTE_ANSWER`（换口径不关闸），零写入却声称改动/修复产物仍升格 `final` 防谎报。
   - **二审显式产物变更重武装**：保持 `finalReviewMaxPerTurn: 2`，但一审之后仅当发生显式产物变更（`isExplicitArtifactMutation`：`write`/`edit` 或含明确写/脚本落盘标记的 shell 命令）才允许重触二审，并附带 `REVIEW_NOTE_FOLLOWUP` 只审新增改动与未闭环硬伤；一审后的只读查证与无写标记查日志脚本不再重触二审。
   - **防漂移与增量更正纪律**：`REVIEW_POLICY`（保持单段固定文本以保前缀缓存）补入禁自指、无明确反证不删有边界判断、事实断言错误必报但纯风格静默（不设 `optional` 栏位）；`REVIEW_NOTE_FINAL` / `REVIEW_NOTE_ANSWER` 优先回指本轮最新人工消息；`FINAL_REVIEW_PREAMBLE` 从首轮起禁全文重写与答辩体，改为面向用户的简短增量更正且限制证据边界篇幅不淹没主答案。
+- **效果观测层与预算闸门（2026-12-11 已落地，286/286 单测绿）**：
+  - **决策日志**（`src/decision-log.js`）：每次介入写一条 `decision` 记录到 `$DSH_HOME/consult-advisor/decisions.jsonl`（append-only，按字节轮转，默认保留 3 个文件）。**只写元数据与建议哈希**：时间、会话、轮次、通道（tool / proactive / finalReview）、结局、耗时、token、建议正文的 SHA-256 前 12 位——正文与任何对话内容都不落盘。默认开（`decisionLogEnabled`），关掉即完全不写。
+  - **采纳推断**（`src/adoption.js`）：用结构事实而非语义理解判断建议有没有被采纳——送达后主模型做了**写类**操作记 `write`；**交付前收尾审阅**之后主模型又产出一条回复记 `rewrite`；回合结束仍无信号记 `none`。工具通道的「下一条回复」不算改写（那只是它本轮正常的一步），否则该指标会恒等于 100%。结论以 `response` 记录补写并按 id 关联。
+  - **预算闸门**（`src/budget.js`）：会话内与每日的次数/token 上限（0 = 不限）。越线即**持续停发**，不是只拦下一次：会话上限到会话结束为止，每日上限跨会话跨重启有效（每日计数从决策日志按本地自然日统计）。三条通道（工具 / 巡检 / 收尾审阅）统一在发起前查闸门，越线时工具通道返回 `unavailable` 并带原因，巡检与收尾审阅静默跳过。
+  - **效果报告**（`scripts/report.mjs`，`npm run report`）：从决策日志汇总 NO_CONCERNS 率、送达率、p50/p90 时延、单建议 token、采纳率与分通道明细，并单列「终审增量」。
+  - **实机验证（2026-12-11）**：终审探针在真实宿主上产出 1 条 `decision` + 1 条 `response`（`rewrite`，即主模型确实改写了回复），`npm run report` 读出同一份报告；注入每日上限 1 后重跑，探针的 `finalReviewStarts` 由 1 变 0，闸门确实拦下了这次审阅。
