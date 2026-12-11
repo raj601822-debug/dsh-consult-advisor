@@ -452,6 +452,9 @@ test('共享外发管线：tool/call 参数透传给顾问、默认脱敏，且 
   assert.ok(sentPayloads[0].includes('Args: '), '应把 tool/call 参数渲染进顾问消息')
   assert.ok(sentPayloads[0].includes('--dry-run'), '顾问应能看见命令标志')
   assert.ok(!sentPayloads[0].includes('C:\\Users\\Alice\\migrate.py'), '参数里的本地路径应已脱敏')
+  assert.ok(!sentPayloads[0].includes('C:\\\\Users\\\\Alice'), '参数里 JSON 转义后的本地路径应已脱敏')
+  assert.ok(!sentPayloads[0].includes('Alice'), '参数里的用户名不得残留外泄')
+  assert.ok(!sentPayloads[0].includes('migrate.py'), '参数里的脚本文件名路径段应已脱敏')
   assert.ok(!sentPayloads[0].includes('sk-1234567890abcdef1234'), '参数里的密钥应已打码')
 
   // 同时验证轻量会话统计已记录且能在 renderAdvisorStatus 展示

@@ -125,6 +125,35 @@ function clip(text, maxBytes = MAX_MESSAGE_BYTES) {
 }
 
 /**
+ * 尝试把 `tool/call` 的调用参数解析为非空结构化对象/数组；裸字符串或空对象返回 `undefined`。
+ * 供外发管线在序列化前按字段名与未转义字符串值执行脱敏与凭据扫描。
+ * @param {unknown} rawArgs 原始 arguments 字段。
+ * @returns {unknown} 结构化对象/数组或 undefined。
+ */
+export function parseToolArgs(rawArgs) {
+  if (rawArgs === undefined || rawArgs === null) return undefined
+  if (typeof rawArgs === 'string') {
+    const trimmed = rawArgs.trim()
+    if (trimmed === '' || trimmed === '{}') return undefined
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (parsed !== null && typeof parsed === 'object') {
+        if (!Array.isArray(parsed) && Object.keys(parsed).length === 0) return undefined
+        return parsed
+      }
+    } catch {
+      return undefined
+    }
+    return undefined
+  }
+  if (typeof rawArgs === 'object') {
+    if (!Array.isArray(rawArgs) && Object.keys(rawArgs).length === 0) return undefined
+    return rawArgs
+  }
+  return undefined
+}
+
+/**
  * 把 `tool/call` 的调用参数归一化为紧凑文本；空对象 `{}` 或空值返回空串。
  * @param {unknown} rawArgs 原始 arguments 字段。
  * @param {number} [maxBytes=MAX_TOOL_ARGS_BYTES] 最大字节数。
@@ -178,10 +207,13 @@ export function buildConversation(events) {
   const callMeta = new Map()
   for (const event of events) {
     if (event.type === 'tool/call' && typeof event.data?.callId === 'string') {
-      const args = formatToolArgs(event.data.arguments ?? event.data.args ?? event.data.input)
+      const rawArgs = event.data.arguments ?? event.data.args ?? event.data.input
+      const args = formatToolArgs(rawArgs)
+      const argsData = parseToolArgs(rawArgs)
       callMeta.set(event.data.callId, {
         name: event.data.name,
         args,
+        argsData,
       })
     }
   }
@@ -248,6 +280,7 @@ export function buildConversation(events) {
       const meta = callMeta.get(callId)
       const name = meta?.name ?? 'tool'
       const args = meta?.args ?? ''
+      const argsData = meta?.argsData
       const { text, images } = splitBlocks(message.content)
       if (text.trim().length === 0 && images.length === 0 && args.length === 0) continue
       toolResultCount += 1
@@ -255,6 +288,7 @@ export function buildConversation(events) {
         role: 'tool',
         name,
         ...(args.length > 0 ? { args } : {}),
+        ...(argsData !== undefined ? { argsData } : {}),
         content: clip(text).text,
         isError: message.isError === true,
         ...(images.length > 0 ? { images } : {}),
@@ -439,16 +473,18 @@ export function compactConversation(messages) {
     if (COMPACT_TOOL_KEEP.has(toolName)) return message
     const raw = String(message.content ?? '')
     const rawArgs = typeof message.args === 'string' ? message.args : ''
-    const compactArgs = rawArgs.length > 0 && Buffer.byteLength(rawArgs, 'utf8') > COMPACT_TOOL_ARGS_BYTES
+    const needsCompactArgs = rawArgs.length > 0 && Buffer.byteLength(rawArgs, 'utf8') > COMPACT_TOOL_ARGS_BYTES
+    const compactArgs = needsCompactArgs
       ? `${cutToBytes(rawArgs, COMPACT_TOOL_ARGS_BYTES).text}…[truncated]`
       : rawArgs
+    const argsCap = needsCompactArgs ? { argsMaxBytes: COMPACT_TOOL_ARGS_BYTES } : {}
     if (Buffer.byteLength(raw, 'utf8') <= COMPACT_READ_PREVIEW_BYTES) {
-      return compactArgs !== rawArgs ? { ...message, args: compactArgs } : message
+      return compactArgs !== rawArgs ? { ...message, args: compactArgs, ...argsCap } : message
     }
     const preview = clip(raw, COMPACT_READ_PREVIEW_BYTES).text
     return {
       ...message,
-      ...(compactArgs.length > 0 ? { args: compactArgs } : {}),
+      ...(compactArgs.length > 0 ? { args: compactArgs, ...argsCap } : {}),
       content: `${preview}\n[earlier ${message.name ?? 'tool'} output compacted]`,
     }
   })

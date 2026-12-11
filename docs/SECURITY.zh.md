@@ -6,8 +6,8 @@
 
 | 版本 | 修复 |
 |---|---|
-| 0.4.x | ✅ |
-| < 0.4 | ❌ |
+| 0.8.x | ✅ |
+| < 0.8 | ❌ |
 
 ## 报告漏洞
 
@@ -28,9 +28,9 @@
 
 | 机制 | 默认值 | 作用 |
 |---|---|---|
-| `redactBeforeSend` | `true` | 发送前脱敏路径、邮箱与长编号 |
-| `secretPolicy` | `mask` | 命中高置信凭据时打码；改成 `block` 则整次拦截 |
-| `confirmBeforeSend` | `false` | 改成 `true` 后每次外发前都要你确认预览 |
+| `redactBeforeSend` | `true` | 发送前脱敏路径（含 JSON 转义/正斜杠 Windows/UNC/POSIX）、邮箱与 11 位以上长编号（关闭后仅保留身份/路径上下文，不影响 `secretPolicy` 凭据保护） |
+| `secretPolicy` | `mask` | 对正文、结构化工具参数与附注始终生效：命中高置信凭据时原地打码；改成 `block` 则整次拦截 |
+| `confirmBeforeSend` | `true` | 每次外发前弹出确认预览（如需对齐 MiniMax 静默外发可设为 `false`） |
 | `maxConversationBytes` | `120000` | 单次外发的字节上限 |
 
 顾问模型**没有工具、没有读取权、没有执行权**，只返回文字建议；但它仍然是一个外部模型服务，会看到（脱敏后的）对话正文。

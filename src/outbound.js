@@ -7,9 +7,14 @@
  *   3. 窗口裁剪与顾问消息渲染（含 tool call 参数与字数软约束）。
  */
 
-import { compactConversation, trimConversation } from './conversation.js'
+import { compactConversation, formatToolArgs, parseToolArgs, trimConversation } from './conversation.js'
 import { advisorBrevityHint } from './policy.js'
-import { maskSecrets, scanHighConfidenceSecrets, scrubText } from './redaction.js'
+import {
+  sanitizeStructuredValue,
+  sanitizeText,
+  scanHighConfidenceSecrets,
+  scanStructuredSecrets,
+} from './redaction.js'
 
 /**
  * 读取当前会话事件快照（优先宿主 `sessionQuery`，并确保租约释放）。
@@ -107,6 +112,12 @@ export function renderConversation(trim, phase, note = '', options = {}) {
  * }} options 外发选项。
  * @returns {{blocked: true}|{blocked: false, trim: object, images: object[], payloadText: string}} 外发载荷。
  */
+function resolveStructuredArgs(message) {
+  if (message?.argsData !== undefined) return message.argsData
+  if (typeof message?.args === 'string' && message.args.length > 0) return parseToolArgs(message.args)
+  return undefined
+}
+
 export function prepareAdvisorOutbound(messages, options) {
   const scoped = options.contextMode === 'compact' ? compactConversation(messages) : messages
   if (options.secretPolicy === 'block') {
@@ -114,25 +125,48 @@ export function prepareAdvisorOutbound(messages, options) {
       if (scanHighConfidenceSecrets(String(message?.content ?? '')).length > 0) {
         return { blocked: true }
       }
-      if (typeof message?.args === 'string' && message.args.length > 0
+      const argsData = resolveStructuredArgs(message)
+      if (argsData !== undefined) {
+        if (scanStructuredSecrets(argsData).length > 0) return { blocked: true }
+      } else if (typeof message?.args === 'string' && message.args.length > 0
         && scanHighConfidenceSecrets(message.args).length > 0) {
         return { blocked: true }
       }
     }
+    if (typeof options.note === 'string' && options.note.length > 0
+      && scanHighConfidenceSecrets(options.note).length > 0) {
+      return { blocked: true }
+    }
+    if (typeof options.focusText === 'string' && options.focusText.length > 0
+      && scanHighConfidenceSecrets(options.focusText).length > 0) {
+      return { blocked: true }
+    }
   }
-  const sanitized = options.redactBeforeSend
-    ? scoped.map(message => ({
-      ...message,
-      ...(typeof message?.args === 'string' && message.args.length > 0
-        ? { args: maskSecrets(scrubText(message.args)) }
-        : {}),
-      content: maskSecrets(scrubText(String(message?.content ?? ''))),
-    }))
-    : scoped
+  // 凭据打码始终生效（由 secretPolicy 管辖），不受 redactBeforeSend（身份/路径脱敏）影响；
+  // 且顺序固定为「先凭据打码、再身份脱敏」。
+  const sanitizeOpts = { mask: true, scrub: options.redactBeforeSend === true }
+  const sanitized = scoped.map(message => {
+    const { argsData: _argsData, argsMaxBytes, ...rest } = message
+    const argsData = resolveStructuredArgs(message)
+    let nextArgs
+    if (argsData !== undefined) {
+      const cleaned = sanitizeStructuredValue(argsData, sanitizeOpts)
+      nextArgs = formatToolArgs(cleaned, typeof argsMaxBytes === 'number' ? argsMaxBytes : undefined)
+    } else if (typeof message?.args === 'string' && message.args.length > 0) {
+      nextArgs = sanitizeText(message.args, sanitizeOpts)
+    }
+    return {
+      ...rest,
+      ...(typeof nextArgs === 'string' && nextArgs.length > 0 ? { args: nextArgs } : {}),
+      content: sanitizeText(String(message?.content ?? ''), sanitizeOpts),
+    }
+  })
   const trim = trimConversation(sanitized, options.maxConversationBytes)
-  let note = typeof options.note === 'string' ? options.note : ''
+  let note = typeof options.note === 'string' && options.note.length > 0
+    ? sanitizeText(options.note, sanitizeOpts)
+    : ''
   if (note === '' && typeof options.focusText === 'string' && options.focusText.length > 0) {
-    const safeFocus = options.redactBeforeSend ? maskSecrets(scrubText(options.focusText)) : options.focusText
+    const safeFocus = sanitizeText(options.focusText, sanitizeOpts)
     note = `\n\n[The other model asked you to look at: ${safeFocus}]`
   }
   const payloadText = renderConversation(trim, options.phase, note, {

@@ -6,8 +6,8 @@
 
 | Version | Supported |
 |---|---|
-| 0.4.x | ✅ |
-| < 0.4 | ❌ |
+| 0.8.x | ✅ |
+| < 0.8 | ❌ |
 
 ## Reporting a vulnerability
 
@@ -27,9 +27,9 @@ This plugin sends **conversation content** to a second model you configure (the 
 
 | Mechanism | Default | Effect |
 |---|---|---|
-| `redactBeforeSend` | `true` | Redact paths, emails, and long numbers before sending |
-| `secretPolicy` | `mask` | Mask high-confidence credentials; `block` rejects the whole send |
-| `confirmBeforeSend` | `false` | When `true`, every send requires your confirmation preview |
+| `redactBeforeSend` | `true` | Redact paths (Windows backslash/JSON-escaped/forward-slash, UNC, POSIX), emails, and 11+ digit identifiers before sending (turning this off never disables `secretPolicy`) |
+| `secretPolicy` | `mask` | Always active across message bodies, structured tool args, and notes: masks high-confidence credentials in place, or `block` to reject the whole send |
+| `confirmBeforeSend` | `true` | Require your confirmation preview before every send (set to `false` for silent outbound matching MiniMax) |
 | `maxConversationBytes` | `120000` | Maximum bytes per outbound request |
 
 The advisor model has **no tools, no read access, and no execution rights**; it only returns text advice. It is still an external model service and will see the (redacted) conversation body. For cross-vendor use, choose `secretPolicy` and `confirmBeforeSend` according to how much you trust that provider's data policy.
