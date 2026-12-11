@@ -44,14 +44,58 @@ const VERDICT_TONE = Object.freeze({
 })
 
 /**
+ * 把顾问正文里的块级 Markdown（标题、表格）整理成适合手机 `text` 节点的紧凑文本，
+ * 围栏代码块内部原样保留。
+ * @param {string} raw 原始建议文本。
+ * @returns {string} 整理后的文本。
+ */
+function formatAdviceForCard(raw) {
+  if (typeof raw !== 'string') return ''
+  const lines = raw.split(/\r?\n/)
+  const out = []
+  let inFence = false
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (/^```/.test(trimmed)) {
+      inFence = !inFence
+      out.push(line)
+      continue
+    }
+    if (inFence) {
+      out.push(line)
+      continue
+    }
+    if (/^\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test(trimmed)) {
+      continue
+    }
+    if (/^\|.*\|$/.test(trimmed)) {
+      const cells = trimmed.slice(1, -1).split('|').map(cell => cell.trim()).filter(Boolean)
+      if (cells.length === 0) continue
+      out.push(cells.length >= 2 ? `• ${cells[0]}：${cells.slice(1).join(' · ')}` : `• ${cells[0]}`)
+      continue
+    }
+    const heading = trimmed.match(/^#{1,6}\s+(.+)$/)
+    if (heading) {
+      const title = heading[1].replace(/^\*\*(.+)\*\*$/, '$1').trim()
+      out.push(`**${title}**`)
+      continue
+    }
+    out.push(line)
+  }
+
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+/**
  * 把一条建议正文裁到工具卡能装下的字数。
  * @param {string} text 建议正文。
  * @returns {{text: string, truncated: boolean}} 裁剪结果。
  */
 function clipAdvice(text) {
-  if (typeof text !== 'string') return { text: '', truncated: false }
-  if (text.length <= ADVICE_CHARS) return { text, truncated: false }
-  return { text: `${text.slice(0, ADVICE_CHARS - 1)}…`, truncated: true }
+  const formatted = formatAdviceForCard(text)
+  if (formatted.length <= ADVICE_CHARS) return { text: formatted, truncated: false }
+  return { text: `${formatted.slice(0, ADVICE_CHARS - 1)}…`, truncated: true }
 }
 
 /**
@@ -126,7 +170,7 @@ export function advisorCardView(_args, value) {
       row.children.push({ type: 'metric', label: '顾问 tokens', value: formatCount(total) })
     }
     if (row.children.length > 0) children.push(row)
-    if (clipped.truncated === true || value.truncated === true) {
+    if (value.truncated === true) {
       children.push({ type: 'text', text: '顾问输出在上限处被截断。', tone: 'muted' })
     }
   } else {
@@ -589,13 +633,13 @@ export function advisorModelPickerView(config, groups, options = {}) {
           items: [
             {
               title: '选择服务',
-              trailing: currentProviderLabel || '未设置',
+              subtitle: currentProviderLabel || '未设置',
               icon: 'server',
               action: 'open-providers',
             },
             {
               title: '选择模型',
-              trailing: currentModelLabel || '未设置',
+              subtitle: currentModelLabel || '未设置',
               icon: 'model',
               action: config.provider !== '' ? 'open-models' : 'open-providers',
             },

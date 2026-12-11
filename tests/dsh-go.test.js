@@ -75,12 +75,35 @@ test('工具卡：未知状态不崩，退回通用标题', () => {
   assert.ok(view.children.length > 0)
 })
 
-test('工具卡：超长建议被裁剪且标注', () => {
+test('工具卡：超长建议被裁剪且标注，但不误报模型上限截断', () => {
   const long = 'x'.repeat(5000)
   const view = advisorCardView({}, { status: 'ok', advice: long, route: 'qoder/mmodel_latest' })
+  const texts = view.children.filter(c => c.type === 'text').map(c => c.text)
+  assert.ok(texts[0].length < 5000)
+  assert.ok(texts[0].includes('卡片里只显示开头'))
+  assert.ok(!texts.some(t => t.includes('上限处被截断')), '仅卡片预览裁剪时不应误报顾问输出被截断')
+
+  const modelTruncated = advisorCardView({}, { status: 'ok', advice: 'short', truncated: true, route: 'qoder/mmodel_latest' })
+  assert.ok(modelTruncated.children.some(c => c.type === 'text' && c.text.includes('上限处被截断')))
+})
+
+test('工具卡：把标题与 Markdown 表格整理成紧凑文本并保留代码块', () => {
+  const advice = [
+    '### 2. 取舍与方案',
+    '| 维度 | 结论 |',
+    '|---|---|',
+    '| Keystore | 保护密钥 |',
+    '```js',
+    '| keep | pipe |',
+    '```',
+  ].join('\n')
+  const view = advisorCardView({}, { status: 'ok', advice, route: 'qoder/mmodel_latest' })
   const text = view.children.find(c => c.type === 'text').text
-  assert.ok(text.length < 5000)
-  assert.ok(text.includes('卡片里只显示开头'))
+  assert.ok(text.includes('**2. 取舍与方案**'))
+  assert.ok(!text.includes('###'))
+  assert.ok(!text.includes('|---|'))
+  assert.ok(text.includes('• Keystore：保护密钥'))
+  assert.ok(text.includes('| keep | pipe |'))
 })
 
 test('toolCard：永不抛错，出错与超预算都返回空', () => {
@@ -280,9 +303,9 @@ test('模型选择面板：主屏含双开关、单列服务/模型入口与直�
   ])
   const entryList = view.children[1].children[0]
   assert.equal(entryList.type, 'list')
-  assert.deepEqual(entryList.items.map(item => [item.title, item.trailing, item.action]), [
-    ['选择服务', 'Qoder', 'open-providers'],
-    ['选择模型', 'MMODEL Latest', 'open-models'],
+  assert.deepEqual(entryList.items.map(item => [item.title, item.subtitle, item.trailing, item.action]), [
+    ['选择服务', 'Qoder', undefined, 'open-providers'],
+    ['选择模型', 'MMODEL Latest', undefined, 'open-models'],
   ])
   const effortSeg = view.children[2]
   assert.equal(effortSeg.type, 'segmented')
