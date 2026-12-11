@@ -70,7 +70,8 @@ const SCRUBBERS = [
   },
   {
     id: 'email',
-    pattern: /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}\b/g,
+    // 本地部分放宽至 128 字符（RFC 5321 上限 64，额外覆盖非标准长账号），同时保持左边界避免回溯。
+    pattern: /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,128}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}\b/g,
     replacement: '[邮箱已省略]',
   },
   {
@@ -111,7 +112,6 @@ const NON_SENSITIVE_ARG_KEYS = new Set([
   'prevpagetoken',
   'continuationtoken',
   'synctoken',
-  'pwd',
 ])
 
 /** 凭据字段上常见的非秘密占位值（小写精确匹配），避免对良性默认值过度打码或 block 误拦。 */
@@ -168,9 +168,31 @@ function isBenignPlaceholderValue(raw) {
   return false
 }
 
-/** 通用高置信凭据键名片段（中英文，排除裸 `key`，非凭据键与占位值由共享谓词统一过滤）。 */
+function isBarePwdKey(keyName) {
+  if (typeof keyName !== 'string') return false
+  const lastSeg = keyName.trim().split('.').pop() ?? ''
+  return lastSeg.toLowerCase() === 'pwd'
+}
+
+function looksLikeFilePath(raw) {
+  if (typeof raw !== 'string') return false
+  const trimmed = raw.trim()
+  if (trimmed === '' || trimmed === '.' || trimmed === '..') return true
+  if (
+    trimmed.startsWith('/')
+    || trimmed.startsWith('~/')
+    || trimmed.startsWith('./')
+    || trimmed.startsWith('../')
+    || trimmed.startsWith('\\\\')
+  ) {
+    return true
+  }
+  return /^[A-Za-z]:[\\/]/.test(trimmed)
+}
+
+/** 通用高置信凭据键名片段（中英文，含复数与 pwd；排除裸 `key`，非凭据键与路径型 `pwd` 由共享谓词过滤）。 */
 const CREDENTIAL_KEY_CORE =
-  '(?:api[_-]?(?:key|token|secret)|secret[_-]?(?:key|token)|client[_-]?secret|app[_-]?secret|jwt[_-]?secret|signing[_-]?secret|webhook[_-]?secret|private[_-]?key|access[_-]?(?:key|token)|auth[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token|encryption[_-]?key|master[_-]?key|passphrase|passwd|password|secret|token|密码|口令|密钥)'
+  '(?:api[_-]?(?:keys?|tokens?|secrets?)|secret[_-]?(?:keys?|tokens?)|client[_-]?secrets?|app[_-]?secrets?|jwt[_-]?secrets?|signing[_-]?secrets?|webhook[_-]?secrets?|private[_-]?keys?|access[_-]?(?:keys?|tokens?)|auth[_-]?tokens?|refresh[_-]?tokens?|session[_-]?tokens?|bearer[_-]?tokens?|encryption[_-]?keys?|master[_-]?keys?|passphrases?|passwd|passwords?|secrets?|tokens?|pwd|密码|口令|密钥)'
 
 /** 引号内 ASCII 可打印凭据值（允许 `!@#$%^&*` 等口令特殊字符，排除空白、引号、反斜杠与中文散文）。 */
 const QUOTED_CRED_VALUE = '[!#$%&()*+,\\-./0-9:;<=>?@A-Z[\\]^_`a-z{|}~]{8,}'
@@ -178,19 +200,20 @@ const QUOTED_CRED_VALUE = '[!#$%&()*+,\\-./0-9:;<=>?@A-Z[\\]^_`a-z{|}~]{8,}'
 /** 未加引号的凭据值（允许常见口令特殊字符，停在空白/引号/逗号/括号前）。 */
 const BARE_CRED_VALUE = '[A-Za-z0-9_\\-./+=!@#$%^&*~?]{8,}'
 
-// 键名前缀必须带左边界与 64 字符上限，避免长无分隔串触发 O(n^2) 回溯；同时兼容二次转义 `\"`。
+// 键名前缀必须带左边界与 64 字符上限，避免长无分隔串触发 O(n^2) 回溯；同时兼容引号键与二次转义 `\"`。
 const ASSIGNED_QUOTED_RE = new RegExp(
   `((?:\\\\?["'])?(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,64}${CREDENTIAL_KEY_CORE})(?:\\\\?["'])?\\s*[:=]\\s*)(\\\\?)(["'])(?!\\[凭据已脱敏\\])(${QUOTED_CRED_VALUE})\\3\\4`,
   'gi',
 )
 
 const ASSIGNED_BARE_RE = new RegExp(
-  `((?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,64}${CREDENTIAL_KEY_CORE})\\s*[:=]\\s*)(?!\\\\?["'])(?!\\[凭据已脱敏\\])(${BARE_CRED_VALUE})`,
+  `((?:\\\\?["'])?(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,64}${CREDENTIAL_KEY_CORE})(?:\\\\?["'])?\\s*[:=]\\s*)(?!\\\\?["'])(?!\\[凭据已脱敏\\])(${BARE_CRED_VALUE})`,
   'gi',
 )
 
 function isSensitiveAssignedPair(keyName, value) {
   if (isNonSensitiveKeyName(keyName)) return false
+  if (isBarePwdKey(keyName) && looksLikeFilePath(value)) return false
   if (isBenignPlaceholderValue(value)) return false
   return true
 }
@@ -222,13 +245,136 @@ function maskAssignedCredentials(text) {
 const PRIVATE_KEY_HEADER = '-----BEGIN (?:(?:[A-Z ]+ )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----'
 const PRIVATE_KEY_FOOTER = '-----END (?:(?:[A-Z ]+ )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----'
 const PRIVATE_KEY_SCAN_RE = new RegExp(PRIVATE_KEY_HEADER)
+const PRIVATE_KEY_FOOTER_SCAN_RE = new RegExp(PRIVATE_KEY_FOOTER)
+const PRIVATE_KEY_HEADER_G = new RegExp(PRIVATE_KEY_HEADER, 'g')
 const PRIVATE_KEY_FULL_RE = new RegExp(`${PRIVATE_KEY_HEADER}[\\s\\S]*?${PRIVATE_KEY_FOOTER}`, 'g')
-// 无 END 的截断私钥：只吃掉紧随其后的 PEM/PGP 头部行与整行 Base64 密文，
-// 遇 JSON 引号或普通正文行即停，不吞掉后续字段与对话正文。
-const PRIVATE_KEY_TRUNCATED_RE = new RegExp(
-  `${PRIVATE_KEY_HEADER}(?:(?:\\r?\\n|\\\\r\\\\n|\\\\n)(?:(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash|MessageID):[^\\r\\n"']{0,120}|(?:\\r?\\n|\\\\r\\\\n|\\\\n)?[A-Za-z0-9+/=]{1,4096}(?=$|\\r|\\n|\\\\r\\\\n|\\\\n|\\\\?["'])))*`,
-  'g',
-)
+const PEM_METADATA_LINE_RE = /^(?:[-+>| \t]{0,4})?(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash|MessageID)\s*:/i
+const MAX_TRUNCATED_PEM_CHARS = 16_384
+const MAX_TRUNCATED_PEM_LINES = 64
+
+function matchLineBreak(text, pos, limit) {
+  const ch = text[pos]
+  if (ch === '\r') return pos + 1 < limit && text[pos + 1] === '\n' ? 2 : 1
+  if (ch === '\n') return 1
+  if (ch === '\\' && pos + 1 < limit) {
+    // 兼容 JSON 单重/双重转义换行（`\n`、`\r\n`、`\\n`、`\\r\\n`）。
+    if (text[pos + 1] === 'n') return 2
+    if (text[pos + 1] === 'r' && pos + 3 < limit && text[pos + 2] === '\\' && text[pos + 3] === 'n') return 4
+    if (text[pos + 1] === '\\' && pos + 2 < limit) {
+      if (text[pos + 2] === 'n') return 3
+      if (text[pos + 2] === 'r' && pos + 5 < limit && text[pos + 3] === '\\' && text[pos + 4] === '\\' && text[pos + 5] === 'n') {
+        return 6
+      }
+    }
+  }
+  return 0
+}
+
+function isQuoteStop(text, pos, limit) {
+  const ch = text[pos]
+  if (ch === '"' || ch === "'") return true
+  // 二次转义引号 `\"` / `\'`：只在前面不是反斜杠（即奇数个反斜杠起始）时停在 `\` 前，
+  // 避免把 JSON 里的 `\\"`（字面反斜杠 + 闭合引号）误判在 `\\` 之前。
+  if (ch === '\\' && pos + 1 < limit && (text[pos + 1] === '"' || text[pos + 1] === "'")) {
+    let prevSlashes = 0
+    for (let j = pos - 1; j >= 0 && text[j] === '\\'; j -= 1) prevSlashes += 1
+    return prevSlashes % 2 === 0
+  }
+  return false
+}
+
+/**
+ * 线性时间脱敏无 END 的截断私钥：采用「持续吞噬 + 硬上限（64 行 / 16KB）」的 fail-safe 策略，
+ * 覆盖 git diff 前缀、日志缩进、引用/制表符前缀、单行粘贴、超长行与同行尾随文本；
+ * 同时在 JSON 引号边界、下一个 BEGIN 块、转录分节与正文后的空行段落处安全收口。
+ * @param {string} text 已经处理完完整 BEGIN..END 块的文本。
+ * @returns {string} 截断私钥脱敏后的文本。
+ */
+function maskTruncatedPrivateKeys(text) {
+  if (!PRIVATE_KEY_SCAN_RE.test(text)) return text
+  let out = ''
+  let cursor = 0
+  PRIVATE_KEY_HEADER_G.lastIndex = 0
+  let match
+  while ((match = PRIVATE_KEY_HEADER_G.exec(text)) !== null) {
+    const start = match.index
+    const headerEnd = start + match[0].length
+    const limit = Math.min(text.length, headerEnd + MAX_TRUNCATED_PEM_CHARS)
+
+    let pos = headerEnd
+    let lines = 0
+    let seenBodyContent = false
+    let blankStreak = 0
+
+    // 1. 先吞掉头部同一行剩余内容（覆盖单行 PEM 与同行尾随文字），遇引号/换行/下一 BEGIN 即停。
+    let firstBreakLen = 0
+    while (pos < limit) {
+      if (isQuoteStop(text, pos, limit)) break
+      if (text.startsWith('-----BEGIN ', pos)) break
+      const br = matchLineBreak(text, pos, limit)
+      if (br > 0) {
+        firstBreakLen = br
+        break
+      }
+      if (text[pos] !== ' ' && text[pos] !== '\t') seenBodyContent = true
+      pos += 1
+    }
+
+    // 2. 逐行吞噬后续密钥体（不依赖纯 base64 形态），最多 MAX_TRUNCATED_PEM_LINES 行。
+    let consumeEnd = pos
+    if (firstBreakLen > 0) {
+      let lineStart = pos + firstBreakLen
+      while (lineStart < limit && lines < MAX_TRUNCATED_PEM_LINES) {
+        let scan = lineStart
+        let hitQuote = false
+        let hitNextBegin = false
+        let brLen = 0
+        while (scan < limit) {
+          if (isQuoteStop(text, scan, limit)) {
+            hitQuote = true
+            break
+          }
+          if (text.startsWith('-----BEGIN ', scan)) {
+            hitNextBegin = true
+            break
+          }
+          const br = matchLineBreak(text, scan, limit)
+          if (br > 0) {
+            brLen = br
+            break
+          }
+          scan += 1
+        }
+        const lineText = text.slice(lineStart, scan)
+        const trimmed = lineText.trim()
+
+        // 已吞过正文后遇到转录标题/新 diff 文件头/空行段落，保留该边界及后续正文。
+        if (seenBodyContent && (trimmed === '' || trimmed.startsWith('### ') || trimmed.startsWith('diff --git '))) {
+          break
+        }
+        if (trimmed === '') {
+          // 兼容 PGP 头部（Version: ...）与密文体之间的单个空行；连续两个空行则收口。
+          if (blankStreak >= 1) break
+          blankStreak += 1
+        } else {
+          blankStreak = 0
+          if (!PEM_METADATA_LINE_RE.test(lineText)) seenBodyContent = true
+        }
+
+        consumeEnd = scan
+        lines += 1
+        if (hitQuote || hitNextBegin || brLen === 0) break
+        lineStart = scan + brLen
+      }
+    }
+
+    out += `${text.slice(cursor, start)}[私钥已脱敏]`
+    cursor = consumeEnd
+    PRIVATE_KEY_HEADER_G.lastIndex = Math.max(consumeEnd, headerEnd)
+  }
+  out += text.slice(cursor)
+  return out
+}
 
 /**
  * 凭据检测与打码的单一事实源。
@@ -243,9 +389,13 @@ const SECRET_RULES = [
     id: 'private-key',
     confidence: 'high',
     scan: PRIVATE_KEY_SCAN_RE,
-    mask: text => text
-      .replace(PRIVATE_KEY_FULL_RE, '[私钥已脱敏]')
-      .replace(PRIVATE_KEY_TRUNCATED_RE, '[私钥已脱敏]'),
+    mask: text => {
+      if (!PRIVATE_KEY_SCAN_RE.test(text)) return text
+      const afterFull = PRIVATE_KEY_FOOTER_SCAN_RE.test(text)
+        ? text.replace(PRIVATE_KEY_FULL_RE, '[私钥已脱敏]')
+        : text
+      return maskTruncatedPrivateKeys(afterFull)
+    },
   },
   {
     id: 'dsn-password',
@@ -375,16 +525,19 @@ function normalizeArgKey(key) {
 }
 
 const SENSITIVE_ARG_KEY_RE =
-  /(?:^|[_.-])(?:passwords?|passwd|passphrases?|pgpassword|secrets?|tokens?|api[_-]?keys?|secret[_-]?keys?|private[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|master[_-]?keys?|authorization|cookies?|set[_-]?cookie|x[_-]?api[_-]?keys?|x[_-]?auth[_-]?tokens?)$|(?:密码|口令|密钥)$/i
+  /(?:^|[_.-])(?:passwords?|passwd|passphrases?|pgpassword|pwd|secrets?|tokens?|api[_-]?keys?|secret[_-]?keys?|private[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|master[_-]?keys?|authorization|cookies?|set[_-]?cookie|x[_-]?api[_-]?keys?|x[_-]?auth[_-]?tokens?)$|(?:密码|口令|密钥)$/i
 
 /**
  * 判断结构化 JSON 参数的键名是否代表凭据字段（兼容 camelCase、snake_case、kebab-case 与复数形态）。
+ * 裸 `pwd` 仅在值不像文件系统路径时视为凭据键。
  * @param {string} key 对象键名。
+ * @param {unknown} [value] 可选的对应键值（用于区分路径型 `pwd` 与口令型 `pwd`）。
  * @returns {boolean} 是否敏感键名。
  */
-export function isSensitiveArgKey(key) {
+export function isSensitiveArgKey(key, value) {
   if (typeof key !== 'string' || key.trim() === '') return false
   if (isNonSensitiveKeyName(key)) return false
+  if (isBarePwdKey(key) && typeof value === 'string' && looksLikeFilePath(value)) return false
   return SENSITIVE_ARG_KEY_RE.test(normalizeArgKey(key))
 }
 
@@ -463,11 +616,19 @@ export function sanitizeText(text, options = {}) {
   return out
 }
 
-const MAX_STRUCTURED_DEPTH = 12
+const MAX_STRUCTURED_DEPTH = 20
 const MAX_STRUCTURED_NODES = 2_000
+const MAX_STRUCTURED_LEAVES = 2_000
+const MAX_STRUCTURED_TOTAL_CHARS = 262_144
+const PER_LEAF_CHAR_CHARGE_CAP = 8_192
 
 /**
  * 递归扫描结构化工具参数中的高置信凭据（同时按键名子树、未转义字符串与数值凭据判断）。
+ *
+ * 与 `sanitizeStructuredValue` 共享完全一致的深度/节点/叶子/字符预算与遍历顺序：
+ * - 超出预算的分支不加入凭据命中（避免 clean 的大列表或深配置在 `block` 模式下误拦）；
+ * - 对应分支在 `sanitizeStructuredValue` 中会被严格降级为 `[结构过深已省略]` / `[结构过大已省略]`，
+ *   保证任何未扫描叶子绝不会出现在外发载荷里。
  * @param {unknown} value 结构化参数值。
  * @returns {string[]} 命中的高置信类别 id（去重）。
  */
@@ -475,15 +636,21 @@ export function scanStructuredSecrets(value) {
   const hits = new Set()
   const ancestors = new WeakSet()
   let visitedNodes = 0
+  let visitedLeaves = 0
+  let scannedChars = 0
+  let budgetExceeded = false
 
   const walk = (node, key, depth, inSensitive) => {
-    if (node === null || node === undefined) return
-    if (depth > MAX_STRUCTURED_DEPTH) {
-      hits.add('structure-too-deep')
-      return
-    }
-    const sensitiveHere = inSensitive || isSensitiveArgKey(key)
+    if (budgetExceeded || node === null || node === undefined) return
+    if (depth > MAX_STRUCTURED_DEPTH) return
+    const sensitiveHere = inSensitive || isSensitiveArgKey(key, node)
     if (typeof node === 'string') {
+      visitedLeaves += 1
+      if (visitedLeaves > MAX_STRUCTURED_LEAVES || scannedChars >= MAX_STRUCTURED_TOTAL_CHARS) {
+        budgetExceeded = true
+        return
+      }
+      scannedChars += Math.min(node.length, PER_LEAF_CHAR_CHARGE_CAP)
       if (node.trim().length === 0) return
       if (sensitiveHere && !isBenignPlaceholderValue(node)) {
         hits.add(PRIVATE_KEY_SCAN_RE.test(node) ? 'private-key' : 'assigned-credential')
@@ -492,23 +659,36 @@ export function scanStructuredSecrets(value) {
       return
     }
     if (typeof node === 'number' || typeof node === 'bigint') {
+      visitedLeaves += 1
+      if (visitedLeaves > MAX_STRUCTURED_LEAVES) {
+        budgetExceeded = true
+        return
+      }
       if (sensitiveHere) hits.add('assigned-credential')
       return
     }
-    if (typeof node !== 'object') return
+    if (typeof node !== 'object') {
+      visitedLeaves += 1
+      if (visitedLeaves > MAX_STRUCTURED_LEAVES) budgetExceeded = true
+      return
+    }
     if (ancestors.has(node)) return
     visitedNodes += 1
     if (visitedNodes > MAX_STRUCTURED_NODES) {
-      hits.add('structure-too-large')
+      budgetExceeded = true
       return
     }
     ancestors.add(node)
     try {
       if (Array.isArray(node)) {
-        for (const item of node) walk(item, '', depth + 1, sensitiveHere)
+        for (const item of node) {
+          if (budgetExceeded) break
+          walk(item, '', depth + 1, sensitiveHere)
+        }
         return
       }
       for (const [childKey, childVal] of Object.entries(node)) {
+        if (budgetExceeded) break
         walk(childVal, childKey, depth + 1, sensitiveHere)
       }
     } finally {
@@ -522,6 +702,7 @@ export function scanStructuredSecrets(value) {
 
 /**
  * 递归净化结构化工具参数（不修改原对象）：在序列化为 JSON 前直接处理未转义字符串、敏感键子树与数值凭据。
+ * 与 `scanStructuredSecrets` 保持同序、同上限遍历，超出预算的分支统一降级为省略占位符。
  * @param {unknown} value 结构化参数值。
  * @param {{mask?: boolean, scrub?: boolean, maxStringBytes?: number}} [options] 处理选项。
  * @returns {unknown} 净化后的新结构。
@@ -534,12 +715,22 @@ export function sanitizeStructuredValue(value, options = {}) {
     : 0
   const ancestors = new WeakSet()
   let visitedNodes = 0
+  let visitedLeaves = 0
+  let scannedChars = 0
+  let budgetExceeded = false
 
   const walk = (node, key, depth, inSensitive) => {
     if (node === null || node === undefined) return node
+    if (budgetExceeded) return '[结构过大已省略]'
     if (depth > MAX_STRUCTURED_DEPTH) return '[结构过深已省略]'
-    const sensitiveHere = inSensitive || isSensitiveArgKey(key)
+    const sensitiveHere = inSensitive || isSensitiveArgKey(key, node)
     if (typeof node === 'string') {
+      visitedLeaves += 1
+      if (visitedLeaves > MAX_STRUCTURED_LEAVES || scannedChars >= MAX_STRUCTURED_TOTAL_CHARS) {
+        budgetExceeded = true
+        return '[结构过大已省略]'
+      }
+      scannedChars += Math.min(node.length, PER_LEAF_CHAR_CHARGE_CAP)
       if (mask && sensitiveHere && !isBenignPlaceholderValue(node)) {
         return PRIVATE_KEY_SCAN_RE.test(node) ? '[私钥已脱敏]' : '[凭据已脱敏]'
       }
@@ -551,21 +742,51 @@ export function sanitizeStructuredValue(value, options = {}) {
       return sanitizeText(target, { mask, scrub })
     }
     if (typeof node === 'number' || typeof node === 'bigint') {
+      visitedLeaves += 1
+      if (visitedLeaves > MAX_STRUCTURED_LEAVES) {
+        budgetExceeded = true
+        return '[结构过大已省略]'
+      }
       if (mask && sensitiveHere) return '[凭据已脱敏]'
       return node
     }
-    if (typeof node !== 'object') return node
+    if (typeof node !== 'object') {
+      visitedLeaves += 1
+      if (visitedLeaves > MAX_STRUCTURED_LEAVES) {
+        budgetExceeded = true
+        return '[结构过大已省略]'
+      }
+      return node
+    }
     if (ancestors.has(node)) return '[circular]'
     visitedNodes += 1
-    if (visitedNodes > MAX_STRUCTURED_NODES) return '[结构过大已省略]'
+    if (visitedNodes > MAX_STRUCTURED_NODES) {
+      budgetExceeded = true
+      return '[结构过大已省略]'
+    }
     ancestors.add(node)
     try {
       if (Array.isArray(node)) {
-        return node.map(item => walk(item, '', depth + 1, sensitiveHere))
+        const out = []
+        for (const item of node) {
+          if (budgetExceeded) {
+            out.push('[结构过大已省略]')
+            break
+          }
+          const next = walk(item, '', depth + 1, sensitiveHere)
+          out.push(next)
+          if (budgetExceeded) break
+        }
+        return out
       }
       const out = {}
       for (const [childKey, childVal] of Object.entries(node)) {
+        if (budgetExceeded) {
+          out.__truncated__ = '[结构过大已省略]'
+          break
+        }
         out[childKey] = walk(childVal, childKey, depth + 1, sensitiveHere)
+        if (budgetExceeded) break
       }
       return out
     } finally {
