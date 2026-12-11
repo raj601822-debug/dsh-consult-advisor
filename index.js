@@ -28,6 +28,7 @@ import { applyDynamicChoiceFields, applyStaticChoiceFields, joinRoute, splitRout
 import { buildStatsText, createDshGoHost } from './src/dsh-go/host.js'
 import { readModelCatalog } from './src/dsh-go/model-catalog.js'
 import { createFinalReviewHook } from './src/final-review.js'
+import { createInsights } from './src/insights.js'
 import { mainModelSection, stuckNudge } from './src/policy.js'
 import { createProactivePreStep } from './src/proactive.js'
 import { probeAdvisorRoute, registerProbeRoute, registerStatsRoute } from './src/probe.js'
@@ -86,6 +87,15 @@ export const Config = z.object({
   /** 仅指定主模型时的白名单（每项形如 "provider/model"）。 */
   mainModels: z.array(z.string()).default([]).volatile()
     .description({ zh: '指定主模型：生效范围选「仅指定」时生效的主模型清单。', en: 'Main models: which main models are in scope when the scope is "selected".' }),
+  /** 决策日志：把每次顾问介入的元数据落盘（不含正文），便于跨会话汇总效果。 */
+  decisionLogEnabled: z.boolean().default(true).volatile()
+    .description({ zh: '决策日志：把每次顾问介入的元数据写到本地文件，不记正文。', en: 'Decision log: write each advisor call metadata to a local file; no text is stored.' }),
+  /** 会话内顾问调用次数上限；0 = 不限。 */
+  budgetMaxCallsPerSession: z.number().default(0).volatile()
+    .description({ zh: '会话上限：单个会话内最多请顾问几次，0 表示不限。', en: 'Session cap: how many advisor calls one session may make; 0 means unlimited.' }),
+  /** 每日顾问调用次数上限；0 = 不限（跨会话、跨重启累计）。 */
+  budgetMaxCallsPerDay: z.number().default(0).volatile()
+    .description({ zh: '每日上限：一天内最多请顾问几次，0 表示不限。', en: 'Daily cap: how many advisor calls one day may make; 0 means unlimited.' }),
 })
 
 /**
@@ -108,7 +118,13 @@ export const CONFIG_NAMESPACE = 'consult-advisor'
  * @returns {() => void} 清理函数。
  */
 export function apply(ctx, rawConfig) {
-  const runtime = createRuntime()
+  // 观测层（决策日志 + 采纳推断 + 预算闸门）在运行时创建：它要读易失配置，
+  // 而配置随时可能被用户在设置页改掉。
+  const insights = createInsights({
+    readConfig: () => current().config,
+    sessionUsage: sessionId => runtime.sessionUsageOf?.(sessionId) ?? { totalCalls: 0, totalTokens: 0 },
+  })
+  const runtime = createRuntime({ insights })
   // 会话级模型覆盖（`/advisor <provider>/<model>` 用）；开关永远读全局配置。
   const advisorState = createAdvisorState()
 
@@ -197,7 +213,12 @@ export function apply(ctx, rawConfig) {
   })
 
   const disposeEvents = ctx.on('session/event', (session, event) => {
-    if (isNativeTopLevel({ session })) runtime.recordSessionEvent(session, event, current().config.maxEvents)
+    if (isNativeTopLevel({ session })) {
+      runtime.recordSessionEvent(session, event, current().config.maxEvents)
+      // 采纳推断：看主模型在这条建议之后做了什么。
+      insights.observeEvent(session, event)
+      if (event?.type === 'turn/end') insights.settleTurn(session)
+    }
   })
 
   /**

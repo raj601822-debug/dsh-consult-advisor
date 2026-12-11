@@ -133,6 +133,14 @@ window.__ModuleLoader__.load({
         strategyBreakthroughBrief: '遇难题或卡壳时会诊',
         strategyProactiveBrief: '每隔固定步数自动巡检',
         auxDisabledHint: '目标路由关闭了 allowAuxiliary，请在对应模型插件里放行，或改选其他顾问模型。',
+        budget: '预算上限',
+        budgetHint: '限制顾问的调用总量：会话内与每日各一个次数上限（0 表示不限）。越线后顾问停发并在状态面板提示。',
+        budgetSession: '会话内次数',
+        budgetDay: '每日次数',
+        budgetUnit: '次',
+        budgetUnlimited: '不限',
+        decisionLog: '决策日志',
+        decisionLogHint: '把每次顾问介入的元数据写到本地文件（只记次数、耗时、Token 与建议哈希，不记正文），便于事后统计效果。',
         save: '保存',
         saving: '保存中…',
         saved: '已保存',
@@ -258,6 +266,14 @@ window.__ModuleLoader__.load({
         strategyBreakthroughBrief: 'Consults on hard problems',
         strategyProactiveBrief: 'Auto-reviews every N steps',
         auxDisabledHint: 'Target route has allowAuxiliary disabled; enable it in that provider or choose another advisor model.',
+        budget: 'Budget caps',
+        budgetHint: 'Cap how often the advisor may be consulted: one limit per session and one per day (0 means unlimited). Once a cap is hit the advisor stops and the status panel says so.',
+        budgetSession: 'Per session',
+        budgetDay: 'Per day',
+        budgetUnit: 'calls',
+        budgetUnlimited: 'unlimited',
+        decisionLog: 'Decision log',
+        decisionLogHint: 'Write each advisor call metadata to a local file (counts, latency, tokens and an advice hash — never the text) so you can review the effect afterwards.',
         save: 'Save',
         saving: 'Saving…',
         saved: 'Saved',
@@ -561,6 +577,17 @@ window.__ModuleLoader__.load({
     function formatDurationMs(ms) {
       if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '—'
       return ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + 'ms'
+    }
+
+    /**
+     * 归一化预算上限：0 表示不限；非法值退回 0（不限）。
+     * @param {unknown} raw 原始值。
+     * @returns {number} 上限。
+     */
+    function normalizeBudgetLimit(raw) {
+      var n = typeof raw === 'string' ? Number(raw) : raw
+      if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return 0
+      return Math.floor(n)
     }
 
     function resolveFetchFn() {
@@ -1044,6 +1071,9 @@ window.__ModuleLoader__.load({
         var scopeMode = value.scope === 'selected' ? 'selected' : 'all'
         var finalReview = value.finalReview !== false
         var mainModels = normalizeStringList(value.mainModels)
+        var decisionLogEnabled = value.decisionLogEnabled !== false
+        var budgetSession = normalizeBudgetLimit(value.budgetMaxCallsPerSession)
+        var budgetDay = normalizeBudgetLimit(value.budgetMaxCallsPerDay)
 
         var catalogState = useState({ status: 'loading', groups: [], error: undefined })
         var catalog = catalogState[0]
@@ -1231,6 +1261,18 @@ window.__ModuleLoader__.load({
 
         var onToggleFinalReview = function () {
           runOps([{ op: 'set', path: ['finalReview'], value: !finalReview }])
+        }
+
+        var onToggleDecisionLog = function () {
+          runOps([{ op: 'set', path: ['decisionLogEnabled'], value: !decisionLogEnabled }])
+        }
+
+        var onPickBudget = function (path, raw) {
+          var n = Math.round(Number(raw))
+          if (!Number.isFinite(n) || n < 0) n = 0
+          var current = path === 'budgetMaxCallsPerSession' ? budgetSession : budgetDay
+          if (n === current) return
+          runOps([{ op: 'set', path: [path], value: n }])
         }
 
         var onToggleMainModel = function (entry) {
@@ -1460,6 +1502,53 @@ window.__ModuleLoader__.load({
                 'aria-label': t.finalReview,
                 disabled: disabled || !enabled,
                 onClick: onToggleFinalReview,
+              }, h('span', { className: 'ca-knob' })))),
+
+          // 3.6 预算上限 + 决策日志（效果观测与成本闸门）
+          h('div', { className: 'ca-section', 'data-section': 'budget' },
+            h('div', { className: 'ca-row' },
+              h('div', null,
+                h('div', { className: 'ca-title' }, t.budget),
+                h('div', { className: 'ca-hint' }, t.budgetHint)),
+              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.budget },
+                h('span', { className: 'ca-hint', style: { marginTop: '0', marginRight: '4px' } }, t.budgetSession),
+                h('input', {
+                  type: 'number',
+                  min: 0,
+                  className: 'ca-stepsInput',
+                  'aria-label': t.budgetSession,
+                  'data-budget-field': 'session',
+                  value: budgetSession === 0 ? '' : String(budgetSession),
+                  placeholder: t.budgetUnlimited,
+                  disabled: disabled,
+                  onChange: function (event) { onPickBudget('budgetMaxCallsPerSession', event.target.value) },
+                }),
+                h('span', { className: 'ca-hint', style: { marginTop: '0', marginRight: '4px' } }, t.budgetDay),
+                h('input', {
+                  type: 'number',
+                  min: 0,
+                  className: 'ca-stepsInput',
+                  'aria-label': t.budgetDay,
+                  'data-budget-field': 'day',
+                  value: budgetDay === 0 ? '' : String(budgetDay),
+                  placeholder: t.budgetUnlimited,
+                  disabled: disabled,
+                  onChange: function (event) { onPickBudget('budgetMaxCallsPerDay', event.target.value) },
+                }))),
+            h('div', { className: 'ca-row' },
+              h('div', null,
+                h('div', { className: 'ca-title' }, t.decisionLog),
+                h('div', { className: 'ca-hint' }, t.decisionLogHint)),
+              h('button', {
+                type: 'button',
+                className: 'ca-switch',
+                role: 'switch',
+                'aria-checked': decisionLogEnabled,
+                'data-on': decisionLogEnabled ? 'true' : 'false',
+                'data-decision-log': decisionLogEnabled ? 'true' : 'false',
+                'aria-label': t.decisionLog,
+                disabled: disabled,
+                onClick: onToggleDecisionLog,
               }, h('span', { className: 'ca-knob' })))),
 
           // 4. 生效范围 + 指定主模型多选

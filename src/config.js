@@ -86,6 +86,20 @@ export const DEFAULTS = Object.freeze({
   // proactive（定时巡检）模式下的早停兜底：回合没走到巡检步数就收尾时，
   // 补一次收尾审阅（否则短回合一次顾问都碰不到）。
   finalReviewProactiveFallback: true,
+  // 决策日志：把每次顾问介入的元数据（不含正文）落盘，便于跨会话汇总效果。
+  // 默认开；关掉即完全不写盘。
+  decisionLogEnabled: true,
+  // 决策日志文件路径；空串表示用默认路径（$DSH_HOME/consult-advisor/decisions.jsonl）。
+  decisionLogPath: '',
+  // 决策日志轮转阈值（字节）与保留文件数。
+  decisionLogMaxBytes: 1048576,
+  decisionLogMaxFiles: 3,
+  // 预算上限（次数 / token）。0 或负数 = 不限。
+  // 会话内：单个会话累计；每日：跨会话、跨重启（按本地自然日从日志统计）。
+  budgetMaxCallsPerSession: 0,
+  budgetMaxTokensPerSession: 0,
+  budgetMaxCallsPerDay: 0,
+  budgetMaxTokensPerDay: 0,
   // 疑难会诊模式（breakthrough）多信号「卡住」检测默认阈值（简单任务保持零打扰）。
   stuckConsecutiveErrorsThreshold: 2,
   stuckToolCallsThreshold: 16,
@@ -145,6 +159,21 @@ export function normalizeModelList(raw) {
 
 function positiveInt(value, fallback) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback
+}
+
+/**
+ * 归一化「可为 0 的上限」：0 是合法值（表示不限），负数与非法值退回默认值。
+ * @param {unknown} value 原始值。
+ * @param {number} fallback 默认值。
+ * @returns {number} 归一化后的上限。
+ */
+function nonNegativeInt(value, fallback) {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value
+  if (typeof value === 'string') {
+    const parsed = Number(value)
+    if (Number.isSafeInteger(parsed) && parsed >= 0) return parsed
+  }
+  return fallback
 }
 
 function text(value) {
@@ -222,6 +251,14 @@ export function normalizeConfig(raw) {
   config.finalReviewMaxPerTurn = positiveInt(read('finalReviewMaxPerTurn', DEFAULTS.finalReviewMaxPerTurn), DEFAULTS.finalReviewMaxPerTurn)
   config.finalReviewInterimMode = read('finalReviewInterimMode', DEFAULTS.finalReviewInterimMode) === 'review' ? 'review' : 'skip'
   config.finalReviewProactiveFallback = bool(read('finalReviewProactiveFallback', DEFAULTS.finalReviewProactiveFallback), DEFAULTS.finalReviewProactiveFallback)
+  config.decisionLogEnabled = bool(read('decisionLogEnabled', DEFAULTS.decisionLogEnabled), DEFAULTS.decisionLogEnabled)
+  config.decisionLogPath = text(read('decisionLogPath', DEFAULTS.decisionLogPath))
+  config.decisionLogMaxBytes = positiveInt(read('decisionLogMaxBytes', DEFAULTS.decisionLogMaxBytes), DEFAULTS.decisionLogMaxBytes)
+  config.decisionLogMaxFiles = positiveInt(read('decisionLogMaxFiles', DEFAULTS.decisionLogMaxFiles), DEFAULTS.decisionLogMaxFiles)
+  config.budgetMaxCallsPerSession = nonNegativeInt(read('budgetMaxCallsPerSession', DEFAULTS.budgetMaxCallsPerSession), DEFAULTS.budgetMaxCallsPerSession)
+  config.budgetMaxTokensPerSession = nonNegativeInt(read('budgetMaxTokensPerSession', DEFAULTS.budgetMaxTokensPerSession), DEFAULTS.budgetMaxTokensPerSession)
+  config.budgetMaxCallsPerDay = nonNegativeInt(read('budgetMaxCallsPerDay', DEFAULTS.budgetMaxCallsPerDay), DEFAULTS.budgetMaxCallsPerDay)
+  config.budgetMaxTokensPerDay = nonNegativeInt(read('budgetMaxTokensPerDay', DEFAULTS.budgetMaxTokensPerDay), DEFAULTS.budgetMaxTokensPerDay)
   config.stuckConsecutiveErrorsThreshold = positiveInt(read('stuckConsecutiveErrorsThreshold', DEFAULTS.stuckConsecutiveErrorsThreshold), DEFAULTS.stuckConsecutiveErrorsThreshold)
   config.stuckToolCallsThreshold = positiveInt(read('stuckToolCallsThreshold', DEFAULTS.stuckToolCallsThreshold), DEFAULTS.stuckToolCallsThreshold)
   config.stuckFileOpsThreshold = positiveInt(read('stuckFileOpsThreshold', DEFAULTS.stuckFileOpsThreshold), DEFAULTS.stuckFileOpsThreshold)

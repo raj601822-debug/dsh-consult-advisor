@@ -103,6 +103,9 @@ function createAdvisorSection(deps) {
     var scopeMode = value.scope === 'selected' ? 'selected' : 'all'
     var finalReview = value.finalReview !== false
     var mainModels = normalizeStringList(value.mainModels)
+    var decisionLogEnabled = value.decisionLogEnabled !== false
+    var budgetSession = normalizeBudgetLimit(value.budgetMaxCallsPerSession)
+    var budgetDay = normalizeBudgetLimit(value.budgetMaxCallsPerDay)
 
     var catalogState = useState({ status: 'loading', groups: [], error: undefined })
     var catalog = catalogState[0]
@@ -290,6 +293,18 @@ function createAdvisorSection(deps) {
 
     var onToggleFinalReview = function () {
       runOps([{ op: 'set', path: ['finalReview'], value: !finalReview }])
+    }
+
+    var onToggleDecisionLog = function () {
+      runOps([{ op: 'set', path: ['decisionLogEnabled'], value: !decisionLogEnabled }])
+    }
+
+    var onPickBudget = function (path, raw) {
+      var n = Math.round(Number(raw))
+      if (!Number.isFinite(n) || n < 0) n = 0
+      var current = path === 'budgetMaxCallsPerSession' ? budgetSession : budgetDay
+      if (n === current) return
+      runOps([{ op: 'set', path: [path], value: n }])
     }
 
     var onToggleMainModel = function (entry) {
@@ -519,6 +534,53 @@ function createAdvisorSection(deps) {
             'aria-label': t.finalReview,
             disabled: disabled || !enabled,
             onClick: onToggleFinalReview,
+          }, h('span', { className: 'ca-knob' })))),
+
+      // 3.6 预算上限 + 决策日志（效果观测与成本闸门）
+      h('div', { className: 'ca-section', 'data-section': 'budget' },
+        h('div', { className: 'ca-row' },
+          h('div', null,
+            h('div', { className: 'ca-title' }, t.budget),
+            h('div', { className: 'ca-hint' }, t.budgetHint)),
+          h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.budget },
+            h('span', { className: 'ca-hint', style: { marginTop: '0', marginRight: '4px' } }, t.budgetSession),
+            h('input', {
+              type: 'number',
+              min: 0,
+              className: 'ca-stepsInput',
+              'aria-label': t.budgetSession,
+              'data-budget-field': 'session',
+              value: budgetSession === 0 ? '' : String(budgetSession),
+              placeholder: t.budgetUnlimited,
+              disabled: disabled,
+              onChange: function (event) { onPickBudget('budgetMaxCallsPerSession', event.target.value) },
+            }),
+            h('span', { className: 'ca-hint', style: { marginTop: '0', marginRight: '4px' } }, t.budgetDay),
+            h('input', {
+              type: 'number',
+              min: 0,
+              className: 'ca-stepsInput',
+              'aria-label': t.budgetDay,
+              'data-budget-field': 'day',
+              value: budgetDay === 0 ? '' : String(budgetDay),
+              placeholder: t.budgetUnlimited,
+              disabled: disabled,
+              onChange: function (event) { onPickBudget('budgetMaxCallsPerDay', event.target.value) },
+            }))),
+        h('div', { className: 'ca-row' },
+          h('div', null,
+            h('div', { className: 'ca-title' }, t.decisionLog),
+            h('div', { className: 'ca-hint' }, t.decisionLogHint)),
+          h('button', {
+            type: 'button',
+            className: 'ca-switch',
+            role: 'switch',
+            'aria-checked': decisionLogEnabled,
+            'data-on': decisionLogEnabled ? 'true' : 'false',
+            'data-decision-log': decisionLogEnabled ? 'true' : 'false',
+            'aria-label': t.decisionLog,
+            disabled: disabled,
+            onClick: onToggleDecisionLog,
           }, h('span', { className: 'ca-knob' })))),
 
       // 4. 生效范围 + 指定主模型多选

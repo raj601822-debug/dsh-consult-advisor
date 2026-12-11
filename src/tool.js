@@ -219,6 +219,13 @@ export function createTool(
         return buildResult('turn_limit', { reason: 'already_prompted_this_turn', route })
       }
 
+      // 预算闸门：会话/日的次数与 token 上限。越线即停发，并带上原因。
+      const budget = runtime.budgetCheck?.(sessionId) ?? { allowed: true }
+      if (budget.allowed !== true) {
+        void writeDiag('budget:blocked', { sessionId, route, reason: budget.reason, scope: budget.scope })
+        return buildResult('unavailable', { reason: budget.reason ?? 'budget_exceeded', route })
+      }
+
       const inboxCancels = runtime.beginInboxWatch(agent)
       const supersession = AbortSignal.any([exec.signal, inboxCancels.signal])
       try {
@@ -411,6 +418,8 @@ export function createTool(
           durationMs,
           usage: sanitizedUsage,
           proactive: false,
+          channel: 'tool',
+          advice: parsed.text,
         })
         void writeDiag('usage', {
           route,

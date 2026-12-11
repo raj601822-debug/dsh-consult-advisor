@@ -168,6 +168,13 @@ export function createProactivePreStep(deps) {
       if (supersession.aborted) return decision
       if (runtime.inFlight >= config.maxConcurrentPerProfile) return decision
 
+      // 预算闸门：越线则跳过这一次巡检（静默，主模型不受打扰）。
+      const budget = runtime.budgetCheck?.(sessionId) ?? { allowed: true }
+      if (budget.allowed !== true) {
+        void writeDiag('budget:blocked', { sessionId, step, route, reason: budget.reason, scope: budget.scope })
+        return decision
+      }
+
       const startedAt = Date.now()
       const requestToken = runtime.beginRequest()
       const requestWindow = makePhaseSignal([supersession], config.requestTimeoutMs, 'request')
@@ -224,6 +231,8 @@ export function createProactivePreStep(deps) {
         durationMs,
         usage: response.usage,
         proactive: true,
+        channel: 'proactive',
+        advice: parsed.outcome === 'advice' ? parsed.text : undefined,
       })
       void writeDiag('proactive:outcome', {
         sessionId,

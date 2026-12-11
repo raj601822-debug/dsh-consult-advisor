@@ -1,0 +1,220 @@
+/**
+ * 决策日志（append-only JSONL）：把每次顾问介入的**元数据**落到磁盘，
+ * 让「这个顾问到底有没有用」变成可跨会话汇总的事实，而不是内存里的一个数字。
+ *
+ * 为什么只记元数据 + 建议哈希
+ * ----------------------------
+ * 建议正文是顾问对**这一段对话**的评价，里面可能有用户的话、路径、代码片段。
+ * 落盘就等于把它复制到一个不受会话保留策略管辖的地方。所以这里只写：
+ *
+ *   - 何时、哪个会话、哪一轮、走的是哪条通道（tool / proactive / finalReview）；
+ *   - 结局（advice / no_concerns / failed）与顾问自己的 verdict；
+ *   - 耗时与 token 用量（成本口径）；
+ *   - 建议正文的 **SHA-256 前 12 位**——足以判断「同一段建议是否重复出现」，
+ *     又无法还原正文。
+ *
+ * 追加两种记录：
+ *   - `{ kind: 'decision', ... }`：一次顾问介入的结局；
+ *   - `{ kind: 'response', id, response }`：这条建议后来**有没有被采纳**。
+ *
+ * 轮转
+ * ----
+ * 按字节数轮转，保留最近 N 个文件。历史文件用 `decisions.1.jsonl` 这样的序号名，
+ * 越靠前越旧。
+ */
+
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+
+/** 默认日志文件名。 */
+const LOG_NAME = 'decisions.jsonl'
+
+/**
+ * 解析 DSH 主目录。
+ *
+ * 与宿主 `@deepseek-ai/dsh-home-paths` 的口径一致：显式路径优先，其次环境变量，
+ * 最后是 `~/.dsh`；空串环境变量视为未设置（不能把主目录指到当前工作目录）。
+ *
+ * @returns {string} 主目录绝对路径。
+ */
+export function resolveDshHome() {
+  const configured = process.env.DSH_HOME
+  if (typeof configured === 'string' && configured.trim() !== '') return configured.trim()
+  return join(homedir(), '.dsh')
+}
+
+/**
+ * 决策日志的默认目录：`$DSH_HOME/consult-advisor/`。
+ * @returns {string} 目录绝对路径。
+ */
+export function decisionsDir() {
+  return join(resolveDshHome(), 'consult-advisor')
+}
+
+/**
+ * 决策日志的默认文件路径。
+ * @returns {string} 文件绝对路径。
+ */
+export function decisionsPath() {
+  return join(decisionsDir(), LOG_NAME)
+}
+
+/**
+ * 建议正文的短哈希（SHA-256 前 12 位十六进制）。
+ *
+ * 只用于「同一段建议是否重复出现」这类判断，不用于任何需要还原正文的场合。
+ *
+ * @param {unknown} text 建议正文。
+ * @returns {string} 短哈希；正文为空时返回空串。
+ */
+export function hashAdvice(text) {
+  if (typeof text !== 'string' || text.length === 0) return ''
+  return createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 12)
+}
+
+/**
+ * 取本地日期键（YYYY-MM-DD），用于按天聚合预算与报告。
+ * @param {number} ts 毫秒时间戳。
+ * @returns {string} 日期键。
+ */
+export function dayKey(ts) {
+  const date = new Date(ts)
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
+/**
+ * 判断一个路径上的文件当前字节数（不存在时为 0）。
+ * @param {string} file 文件路径。
+ * @returns {number} 字节数。
+ */
+function sizeOf(file) {
+  try {
+    return statSync(file).size
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * 轮转日志：把当前文件挪成 `.1`，旧的依次后移，超出保留上限的删掉。
+ *
+ * @param {string} file 当前日志路径。
+ * @param {number} maxFiles 保留的文件数（含当前文件，最小 1）。
+ */
+function rotate(file, maxFiles) {
+  const keep = Math.max(1, Math.floor(maxFiles))
+  // 先把最老的挪走：decisions.N-1 → decisions.N
+  for (let index = keep - 1; index >= 1; index -= 1) {
+    const from = `${file}.${index}`
+    const to = `${file}.${index + 1}`
+    if (!existsSync(from)) continue
+    try {
+      renameSync(from, to)
+    } catch {
+      // 轮转失败不影响主流程。
+    }
+  }
+  const oldest = `${file}.${keep}`
+  try {
+    if (existsSync(oldest)) rmSync(oldest, { force: true })
+  } catch {
+    // 忽略。
+  }
+  try {
+    renameSync(file, `${file}.1`)
+  } catch {
+    // 忽略。
+  }
+}
+
+/**
+ * 创建决策日志写入器。
+ *
+ * 写日志**永远不能影响主流程**：任何 IO 失败都静默吞掉，只少一条记录而已，
+ * 不能让用户的任务因为写不动磁盘而失败。
+ *
+ * @param {{enabled?: boolean, path?: string, maxBytes?: number, maxFiles?: number, now?: () => number}} [options]
+ *   可选依赖：`enabled` 是否写盘（默认开）、`path` 文件路径、`maxBytes` 轮转阈值、
+ *   `maxFiles` 保留文件数、`now` 时钟（测试可注入）。
+ * @returns {{append: (entry: object) => boolean, readAll: () => object[], path: string, dayTotals: (day: string) => {calls: number, tokens: number}}}
+ */
+export function createDecisionLog(options = {}) {
+  const enabled = options.enabled !== false
+  const file = typeof options.path === 'string' && options.path !== '' ? options.path : decisionsPath()
+  const maxBytes = Number.isFinite(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : 1024 * 1024
+  const maxFiles = Number.isFinite(options.maxFiles) && options.maxFiles > 0 ? Math.floor(options.maxFiles) : 3
+  const now = typeof options.now === 'function' ? options.now : () => Date.now()
+
+  /**
+   * 追加一条记录。
+   * @param {object} entry 记录内容。
+   * @returns {boolean} 是否写入成功。
+   */
+  const append = entry => {
+    if (!enabled) return false
+    if (entry === null || typeof entry !== 'object') return false
+    try {
+      mkdirSync(dirname(file), { recursive: true })
+      if (sizeOf(file) >= maxBytes) rotate(file, maxFiles)
+      const line = `${JSON.stringify({ ts: now(), ...entry })}\n`
+      appendFileSync(file, line, 'utf8')
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * 读回全部记录（当前文件 + 轮转出来的历史文件，按时间从旧到新）。
+   * @returns {object[]} 记录列表。
+   */
+  const readAll = () => {
+    const files = []
+    for (let index = maxFiles - 1; index >= 1; index -= 1) {
+      const candidate = `${file}.${index}`
+      if (existsSync(candidate)) files.push(candidate)
+    }
+    if (existsSync(file)) files.push(file)
+    const records = []
+    for (const each of files) {
+      let raw
+      try {
+        raw = readFileSync(each, 'utf8')
+      } catch {
+        continue
+      }
+      for (const line of raw.split(/\r?\n/)) {
+        if (line.trim() === '') continue
+        try {
+          records.push(JSON.parse(line))
+        } catch {
+          // 损坏行跳过：日志不该因为一行脏数据整体不可读。
+        }
+      }
+    }
+    return records
+  }
+
+  /**
+   * 某个本地日期的顾问调用次数与 token 合计（用于跨重启的日预算）。
+   * @param {string} day 日期键（YYYY-MM-DD）。
+   * @returns {{calls: number, tokens: number}} 合计。
+   */
+  const dayTotals = day => {
+    let calls = 0
+    let tokens = 0
+    for (const record of readAll()) {
+      if (record?.kind !== 'decision') continue
+      if (record?.day !== day) continue
+      calls += 1
+      if (Number.isFinite(record?.tokens)) tokens += record.tokens
+    }
+    return { calls, tokens }
+  }
+
+  return { append, readAll, dayTotals, path: file }
+}

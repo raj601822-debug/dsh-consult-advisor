@@ -200,6 +200,13 @@ export function createFinalReviewHook(deps) {
     if (advisorRouteBlockReason(routeInfo.provider, config.routeContract, config.routeTransport)) return
     if (runtime.inFlight >= config.maxConcurrentPerProfile) return
 
+    // 预算闸门：越线则本轮不审（回合照常关闭，不打扰主模型）。
+    const budget = runtime.budgetCheck?.(sessionId) ?? { allowed: true }
+    if (budget.allowed !== true) {
+      void writeDiag('budget:blocked', { sessionId, turn, route, reason: budget.reason, scope: budget.scope })
+      return
+    }
+
     inFlight.add(sessionId)
     reviewCount.set(sessionId, { turn: turnKey, count: done + 1 })
     void writeDiag('final-review:start', {
@@ -328,6 +335,9 @@ export function createFinalReviewHook(deps) {
           ...(response.usage === undefined ? {} : { usage: response.usage }),
           finalReview: true,
           finalOutcome: parsed.outcome,
+          channel: 'finalReview',
+          advice: parsed.outcome === 'advice' ? parsed.text : undefined,
+          turn,
         })
         void writeDiag('final-review:outcome', {
           sessionId,

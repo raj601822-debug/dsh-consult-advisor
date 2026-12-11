@@ -7,6 +7,8 @@
 import { MainUsageFolder } from './main-usage.js'
 import { createSessionStuckTracker } from './stuck-detector.js'
 import { classifyToolCall, isExplicitArtifactMutation } from './delivery.js'
+import { CHANNEL, RESPONSE, createAdoptionTracker } from './adoption.js'
+import { createDecisionLog, dayKey, hashAdvice } from './decision-log.js'
 
 /**
  * 阶段超时的标记错误。用它把"超时"和"被取消"区分开。
@@ -108,12 +110,35 @@ function newSessionState(now) {
 }
 
 /**
+ * 判定一次顾问调用的「结局」口径。
+ *
+ * 三条通道的结局含义不同，不能一律按 status 推：
+ * - 工具通道：成功即意味着「给了建议」（主模型拿到的是一段文字）；
+ * - 定时巡检与收尾审阅：成功也可能是「静默」（顾问说 NO_CONCERNS），
+ *   这种情况由 `finalOutcome` / `proactive` 分支给出的 `outcome` 字段区分。
+ *
+ * @param {object} entry 调用摘要。
+ * @returns {string} 结局口径（'advice' / 'no_concerns' / 'failed' 等）。
+ */
+function outcomeOfEntry(entry) {
+  if (entry?.status !== 'ok') return 'failed'
+  // 审阅与巡检通道的 verdict 本身就是 outcome（advice / no_concerns）。
+  if (entry.finalReview === true || entry.proactive === true) {
+    if (typeof entry.finalOutcome === 'string' && entry.finalOutcome !== '') return entry.finalOutcome
+    if (typeof entry.verdict === 'string' && entry.verdict !== '') return entry.verdict
+  }
+  return 'advice'
+}
+
+/**
  * 创建运行时状态。
- * @param {{now?: () => number}} [options] 可选运行时依赖（测试可注入假时钟）。
+ *
+ * @param {{now?: () => number, insights?: object}} [options] 可选运行时依赖（测试可注入假时钟与观测层）。
  * @returns {object} 运行时。
  */
 export function createRuntime(options = {}) {
   const now = typeof options.now === 'function' ? options.now : () => Date.now()
+  const insights = options.insights ?? null
   const watches = new Map()
   const activeRequests = new Set()
   // 按会话累计跨轮事件（Fallback 路径，当 sessionQuery 不可用时保证完整对话不断档）。
@@ -187,6 +212,19 @@ export function createRuntime(options = {}) {
   const mainUsageOfSessionId = (sessionId) => {
     const folder = mainFolders.get(sessionId)
     return folder === undefined ? undefined : folder.snapshot()
+  }
+
+  /**
+   * 供预算闸门使用的会话用量口径（次数与 token 合计）。
+   * @param {string} sessionId 会话 id。
+   * @returns {{totalCalls: number, totalTokens: number}} 用量。
+   */
+  const sessionUsageOf = sessionId => {
+    const stat = sessionStats.get(sessionId)
+    return {
+      totalCalls: stat?.totalCalls ?? 0,
+      totalTokens: stat?.totalTokens ?? 0,
+    }
   }
   const runtime = {
     recordSessionEvent(session, event, maxEvents) {
@@ -409,6 +447,10 @@ export function createRuntime(options = {}) {
 
     /**
      * 记录一次顾问调用结果统计（仅元数据：次数、耗时、token 用量与最近状态）。
+     *
+     * 同时把这次介入写进决策日志（`insights`）：日志只落元数据与建议哈希，
+     * 正文不落盘。三条通道（tool / proactive / finalReview）由调用方给的
+     * `channel` 决定，缺省按 `finalReview` / `proactive` 标志推断。
      * @param {string|undefined} sessionId 会话 id。
      * @param {{
      *   status: string,
@@ -417,11 +459,29 @@ export function createRuntime(options = {}) {
      *   verdict?: string,
      *   usage?: {inputTokens?: number, outputTokens?: number, totalTokens?: number},
      *   proactive?: boolean,
+     *   finalReview?: boolean,
+     *   finalOutcome?: string,
+     *   channel?: string,
+     *   advice?: string,
+     *   turn?: number,
      * }} entry 本次调用摘要。
      */
     recordAdvisorCall(sessionId, entry) {
       if (!entry) return
       applyStatEntry(globalStat, entry)
+      insights?.record?.({
+        sessionId,
+        channel: entry.channel
+          ?? (entry.finalReview === true ? 'finalReview' : entry.proactive === true ? 'proactive' : 'tool'),
+        status: entry.status,
+        route: entry.route,
+        verdict: entry.verdict,
+        outcome: outcomeOfEntry(entry),
+        durationMs: entry.durationMs,
+        tokens: entry.usage?.totalTokens,
+        advice: entry.advice,
+        turn: entry.turn,
+      })
       if (typeof sessionId !== 'string' || sessionId.length === 0) return
       let stat = sessionStats.get(sessionId)
       if (!stat) {
@@ -448,10 +508,21 @@ export function createRuntime(options = {}) {
       if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
       const stat = sessionStats.get(sessionId)
       const main = mainUsageOfSessionId(sessionId)
+      // 预算状态挂在会话统计上：状态面板与只读统计路由共用这一份快照。
+      const budget = insights?.budget?.snapshot(sessionId)
       // 主模型用量与顾问调用次数互相独立：主模型每一轮都在花 token，哪怕
       // 这一轮没有问过顾问。所以任何一边有数据都要能读出来。
-      if (stat === undefined && main === undefined) return undefined
-      return { ...(stat ?? emptyStats()), ...(main ?? {}) }
+      if (stat === undefined && main === undefined && budget === undefined) return undefined
+      return { ...(stat ?? emptyStats()), ...(main ?? {}), ...(budget === undefined ? {} : { budget }) }
+    },
+
+    /**
+     * 供预算闸门使用的会话用量口径（顾问调用次数与 token 合计）。
+     * @param {string|undefined} sessionId 会话 id。
+     * @returns {{totalCalls: number, totalTokens: number}} 用量。
+     */
+    sessionUsageOf(sessionId) {
+      return sessionUsageOf(sessionId)
     },
 
     /**
@@ -464,6 +535,27 @@ export function createRuntime(options = {}) {
         ...globalMainFolder.snapshot(),
         sessionCount: sessionStats.size,
       }
+    },
+
+    /**
+     * 预算闸门检查：会话/日两个维度的次数与 token 上限。
+     *
+     * @param {string|undefined} sessionId 会话 id。
+     * @param {{pendingTokens?: number}} [options] 本次预计消耗。
+     * @returns {{allowed: boolean, reason?: string, scope?: string}} 检查结果。
+     */
+    budgetCheck(sessionId, options = {}) {
+      if (!insights?.budget) return { allowed: true }
+      return insights.budget.check(sessionId, options)
+    },
+
+    /**
+     * 读取预算状态快照（供状态面板展示）。
+     * @param {string|undefined} sessionId 会话 id。
+     * @returns {object|undefined} 快照。
+     */
+    budgetSnapshot(sessionId) {
+      return insights?.budget?.snapshot(sessionId)
     },
     /** 每轮已发起的真实咨询次数（turnKey → 次数）。 */
     requestedTurns: new Map(),

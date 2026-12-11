@@ -195,6 +195,20 @@ export function advisorPanelView(config, stats, globalStats) {
     ['本次运行会话数', formatCount(g.sessionCount)],
   ]
 
+  // 预算状态：只有在配了上限时才占一行，避免「0 = 不限」占位。
+  const budget = s.budget
+  if (budget !== undefined && budget !== null) {
+    if (budget.limitSessionCalls > 0) {
+      items.push(['本会话额度', `${formatCount(budget.sessionCalls)} / ${formatCount(budget.limitSessionCalls)}`])
+    }
+    if (budget.limitDayCalls > 0) {
+      items.push(['今日额度', `${formatCount(budget.dayCalls)} / ${formatCount(budget.limitDayCalls)}`])
+    }
+    if (budget.sessionTripped === true || budget.dayTripped === true) {
+      items.push(['预算', budget.dayTripped === true ? '已达每日上限，已停发' : '已达会话上限，已停发'])
+    }
+  }
+
   return {
     type: 'stack',
     title: '顾问控制与统计',

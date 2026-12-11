@@ -119,6 +119,42 @@ test('面板视图：只含聚合数字，不含会话正文', () => {
   assert.ok(flat.includes('疑难会诊'))
 })
 
+test('面板视图：预算上限配了才显示额度行，未配上限不占位', () => {
+  const withoutLimit = advisorPanelView(CONFIG, {
+    totalCalls: 1, budget: { limitSessionCalls: 0, limitDayCalls: 0, sessionCalls: 1, dayCalls: 0 },
+  }, { sessionCount: 1 })
+  const flatWithout = JSON.stringify(withoutLimit)
+  assert.ok(!flatWithout.includes('本会话额度'))
+  assert.ok(!flatWithout.includes('今日额度'))
+
+  const withLimit = advisorPanelView(CONFIG, {
+    totalCalls: 5,
+    budget: {
+      limitSessionCalls: 10, limitDayCalls: 20,
+      sessionCalls: 5, dayCalls: 12,
+      sessionTripped: false, dayTripped: false,
+    },
+  }, { sessionCount: 1 })
+  const flatWith = JSON.stringify(withLimit)
+  assert.ok(flatWith.includes('本会话额度'))
+  assert.ok(flatWith.includes('今日额度'))
+  assert.ok(!flatWith.includes('已达每日上限'))
+})
+
+test('面板视图：预算熔断时提示已停发', () => {
+  const view = advisorPanelView(CONFIG, {
+    totalCalls: 20,
+    budget: {
+      limitSessionCalls: 10, limitDayCalls: 0,
+      sessionCalls: 20, dayCalls: 0,
+      sessionTripped: true, dayTripped: false,
+    },
+  }, { sessionCount: 1 })
+  const flat = JSON.stringify(view)
+  assert.ok(flat.includes('已达会话上限'))
+  assert.ok(flat.includes('已停发'))
+})
+
 test('面板数据：字段齐全且不含正文', () => {
   const data = advisorPanelData(CONFIG, { totalCalls: 3, totalTokens: 10 }, { sessionCount: 1 })
   assert.equal(data.enabled, true)

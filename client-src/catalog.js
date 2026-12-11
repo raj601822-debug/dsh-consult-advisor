@@ -47,6 +47,17 @@ function formatDurationMs(ms) {
   return ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + 'ms'
 }
 
+/**
+ * 归一化预算上限：0 表示不限；非法值退回 0（不限）。
+ * @param {unknown} raw 原始值。
+ * @returns {number} 上限。
+ */
+function normalizeBudgetLimit(raw) {
+  var n = typeof raw === 'string' ? Number(raw) : raw
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return 0
+  return Math.floor(n)
+}
+
 function resolveFetchFn() {
   if (typeof fetch === 'function') return fetch
   if (typeof window !== 'undefined' && typeof window.fetch === 'function') return window.fetch.bind(window)

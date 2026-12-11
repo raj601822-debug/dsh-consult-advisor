@@ -1,0 +1,284 @@
+/**
+ * 决策日志 / 采纳推断 / 预算闸门 / 观测层的离线单测。
+ *
+ * 这些模块决定「顾问到底有没有用」怎么被度量，所以判定口径必须被锁住：
+ * 判定放宽一点，报告就会系统性高估顾问的价值。
+ */
+
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import test from 'node:test'
+
+import { createDecisionLog, dayKey, hashAdvice } from '../src/decision-log.js'
+import { CHANNEL, RESPONSE, createAdoptionTracker } from '../src/adoption.js'
+import { BUDGET_SCOPE, createBudgetGuard, normalizeLimit } from '../src/budget.js'
+import { createInsights } from '../src/insights.js'
+
+/**
+ * 建一个临时目录。
+ * @returns {string} 目录路径。
+ */
+function tempDir() {
+  return mkdtempSync(join(tmpdir(), 'advisor-decisions-'))
+}
+
+test('决策日志：只写元数据与建议哈希，正文不进盘', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const log = createDecisionLog({ path: file, now: () => 1_700_000_000_000 })
+    log.append({
+      kind: 'decision',
+      id: 'd-1',
+      sessionId: 's1',
+      channel: CHANNEL.TOOL,
+      status: 'ok',
+      outcome: 'advice',
+      route: 'antigravity/gemini-4-neon',
+      durationMs: 1234,
+      tokens: 2000,
+      adviceHash: hashAdvice('用户路径是 C:\\Users\\Z\\secret'),
+      adviceChars: 22,
+      day: dayKey(1_700_000_000_000),
+    })
+    const raw = readFileSync(file, 'utf8')
+    assert.ok(raw.includes('"kind":"decision"'))
+    assert.ok(!raw.includes('C:\\Users\\Z\\secret'), '正文绝不能落盘')
+    // 哈希必须稳定：同一段建议重复出现时能对上。
+    assert.equal(hashAdvice('abc'), hashAdvice('abc'))
+    assert.notEqual(hashAdvice('abc'), hashAdvice('abd'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('决策日志：超过字节阈值后轮转，且保留上限生效', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const log = createDecisionLog({ path: file, maxBytes: 200, maxFiles: 2, now: () => 1 })
+    for (let i = 0; i < 20; i += 1) {
+      log.append({ kind: 'decision', id: `d-${i}`, padding: 'x'.repeat(40) })
+    }
+    assert.ok(existsSync(file))
+    assert.ok(existsSync(`${file}.1`), '应产生轮转文件')
+    assert.ok(!existsSync(`${file}.2`), '超出保留上限的旧文件应被删掉')
+    // 保留上限是「文件数」而不是「记录数」：更早的记录随轮转被丢弃。
+    const all = log.readAll()
+    assert.ok(all.length > 0 && all.length < 20, `应只保留最近若干条，实际 ${all.length}`)
+    // 保留的必须是**最新**的那些（轮转按时间从旧到新读）。
+    assert.equal(all[all.length - 1].id, 'd-19')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('决策日志：dayTotals 只统计当天，且忽略非 decision 记录', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const log = createDecisionLog({ path: file, now: () => 1 })
+    log.append({ kind: 'decision', id: 'a', day: '2026-12-11', tokens: 100 })
+    log.append({ kind: 'decision', id: 'b', day: '2026-12-11', tokens: 50 })
+    log.append({ kind: 'response', id: 'a', response: 'write', day: '2026-12-11' })
+    log.append({ kind: 'decision', id: 'c', day: '2026-12-10', tokens: 999 })
+    const totals = log.dayTotals('2026-12-11')
+    assert.equal(totals.calls, 2)
+    assert.equal(totals.tokens, 150)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('决策日志：enabled=false 时完全不写盘', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const log = createDecisionLog({ enabled: false, path: file })
+    assert.equal(log.append({ kind: 'decision', id: 'x' }), false)
+    assert.equal(existsSync(file), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('采纳推断：写类工具调用算采纳，只读工具不算', () => {
+  const tracker = createAdoptionTracker({ now: () => 1 })
+  tracker.note('s1', { id: 'd-1', channel: CHANNEL.TOOL })
+  assert.equal(tracker.observeToolCall('s1', 'read', {}).length, 0, '只读工具不应算采纳')
+  assert.equal(tracker.observeToolCall('s1', 'grep', {}).length, 0)
+  const hit = tracker.observeToolCall('s1', 'write', { path: 'a.ts' })
+  assert.equal(hit.length, 1)
+  assert.equal(hit[0].response, RESPONSE.WRITE)
+  // 同一条建议不被重复记两次。
+  assert.equal(tracker.observeToolCall('s1', 'write', {}).length, 0)
+})
+
+test('采纳推断：工具通道不因「又有一条回复」算改写', () => {
+  const tracker = createAdoptionTracker({ now: () => 1 })
+  tracker.note('s1', { id: 'd-1', channel: CHANNEL.TOOL })
+  assert.equal(tracker.observeAssistantMessage('s1').length, 0, '工具通道的下一条回复不是改写')
+})
+
+test('采纳推断：收尾审阅通道的后续回复算改写', () => {
+  const tracker = createAdoptionTracker({ now: () => 1 })
+  tracker.note('s1', { id: 'd-1', channel: CHANNEL.FINAL_REVIEW })
+  const hit = tracker.observeAssistantMessage('s1')
+  assert.equal(hit.length, 1)
+  assert.equal(hit[0].response, RESPONSE.REWRITE)
+})
+
+test('采纳推断：settle 把没有信号的记录结为 none', () => {
+  const tracker = createAdoptionTracker({ now: () => 1 })
+  tracker.note('s1', { id: 'd-1', channel: CHANNEL.FINAL_REVIEW })
+  const settled = tracker.settle('s1')
+  assert.equal(settled.length, 1)
+  assert.equal(settled[0].responded, false)
+  assert.equal(settled[0].response, RESPONSE.NONE)
+})
+
+test('预算：上限为 0 或非法值一律视为不限', () => {
+  assert.equal(normalizeLimit(0), 0)
+  assert.equal(normalizeLimit(-5), 0)
+  assert.equal(normalizeLimit('abc'), 0)
+  assert.equal(normalizeLimit(7), 7)
+  const guard = createBudgetGuard({
+    readConfig: () => ({ budgetMaxCallsPerSession: 0, budgetMaxCallsPerDay: -1 }),
+    sessionUsage: () => ({ totalCalls: 9999, totalTokens: 999999 }),
+    dayUsage: () => ({ calls: 9999, tokens: 999999 }),
+  })
+  assert.equal(guard.check('s1').allowed, true)
+})
+
+test('预算：会话次数越线后持续停发', () => {
+  const guard = createBudgetGuard({
+    readConfig: () => ({ budgetMaxCallsPerSession: 2 }),
+    sessionUsage: () => ({ totalCalls: 2, totalTokens: 0 }),
+    dayUsage: () => ({ calls: 0, tokens: 0 }),
+  })
+  const first = guard.check('s1')
+  assert.equal(first.allowed, false)
+  assert.equal(first.scope, BUDGET_SCOPE.SESSION)
+  assert.equal(first.reason, 'session_call_budget_exceeded')
+  // 熔断是持续态：再来一次仍然停发。
+  assert.equal(guard.check('s1').allowed, false)
+})
+
+test('预算：会话 token 预判（本次预计消耗会越线）', () => {
+  const guard = createBudgetGuard({
+    readConfig: () => ({ budgetMaxTokensPerSession: 1000 }),
+    sessionUsage: () => ({ totalCalls: 0, totalTokens: 900 }),
+    dayUsage: () => ({ calls: 0, tokens: 0 }),
+  })
+  assert.equal(guard.check('s1').allowed, true)
+  const blocked = guard.check('s1', { pendingTokens: 200 })
+  assert.equal(blocked.allowed, false)
+  assert.equal(blocked.reason, 'session_token_budget_exceeded')
+})
+
+test('预算：每日上限跨会话生效，且跨天自动恢复', () => {
+  let day = '2026-12-11'
+  const guard = createBudgetGuard({
+    readConfig: () => ({ budgetMaxCallsPerDay: 1 }),
+    now: () => 1,
+    dayKey: () => day,
+    sessionUsage: () => ({ totalCalls: 0, totalTokens: 0 }),
+    dayUsage: key => (key === '2026-12-11' ? { calls: 1, tokens: 0 } : { calls: 0, tokens: 0 }),
+  })
+  const blocked = guard.check('s1')
+  assert.equal(blocked.allowed, false)
+  assert.equal(blocked.scope, BUDGET_SCOPE.DAY)
+  // 换一天：恢复。
+  day = '2026-12-12'
+  assert.equal(guard.check('s1').allowed, true)
+})
+
+test('观测层：一次带建议的介入会写 decision 记录，并在采纳后补一条 response', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const config = { decisionLogEnabled: true, decisionLogPath: file }
+    const insights = createInsights({
+      readConfig: () => config,
+      now: () => 1_700_000_000_000,
+      sessionUsage: () => ({ totalCalls: 0, totalTokens: 0 }),
+    })
+    insights.record({
+      sessionId: 's1',
+      channel: CHANNEL.FINAL_REVIEW,
+      status: 'ok',
+      outcome: 'advice',
+      route: 'antigravity/gemini-4-neon',
+      durationMs: 500,
+      tokens: 100,
+      advice: '请把绝对路径改成相对路径',
+    })
+    // 主模型随后做了一次写操作 → 采纳。
+    insights.observeEvent({ id: 's1' }, { type: 'tool/call', data: { name: 'write', arguments: { path: 'x' } } })
+    const records = insights.decisionLog.readAll()
+    assert.equal(records.length, 2)
+    assert.equal(records[0].kind, 'decision')
+    assert.equal(records[0].outcome, 'advice')
+    assert.equal(records[0].channel, CHANNEL.FINAL_REVIEW)
+    assert.equal(records[1].kind, 'response')
+    assert.equal(records[1].response, RESPONSE.WRITE)
+    assert.equal(records[1].id, records[0].id, 'response 必须指向同一条 decision')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('观测层：静默结局不进入待采纳队列', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const insights = createInsights({
+      readConfig: () => ({ decisionLogEnabled: true, decisionLogPath: file }),
+      now: () => 1,
+      sessionUsage: () => ({ totalCalls: 0, totalTokens: 0 }),
+    })
+    insights.record({ sessionId: 's1', channel: CHANNEL.PROACTIVE, status: 'ok', outcome: 'no_concerns' })
+    insights.observeEvent({ id: 's1' }, { type: 'tool/call', data: { name: 'write', arguments: {} } })
+    const records = insights.decisionLog.readAll()
+    assert.equal(records.length, 1, '静默不该产生 response 记录')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('观测层：decisionLogEnabled=false 时不写任何记录', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const insights = createInsights({
+      readConfig: () => ({ decisionLogEnabled: false, decisionLogPath: file }),
+      now: () => 1,
+      sessionUsage: () => ({ totalCalls: 0, totalTokens: 0 }),
+    })
+    insights.record({ sessionId: 's1', channel: CHANNEL.TOOL, status: 'ok', outcome: 'advice', advice: 'x' })
+    assert.equal(existsSync(file), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('观测层：settleTurn 把未观察到采纳的记录结为 none', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const insights = createInsights({
+      readConfig: () => ({ decisionLogEnabled: true, decisionLogPath: file }),
+      now: () => 1,
+      sessionUsage: () => ({ totalCalls: 0, totalTokens: 0 }),
+    })
+    insights.record({ sessionId: 's1', channel: CHANNEL.FINAL_REVIEW, status: 'ok', outcome: 'advice', advice: 'x' })
+    insights.settleTurn({ id: 's1' })
+    const records = insights.decisionLog.readAll()
+    assert.equal(records.length, 2)
+    assert.equal(records[1].response, RESPONSE.NONE)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
