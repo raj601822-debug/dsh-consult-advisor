@@ -17,6 +17,11 @@ The direction of this plugin: **give any model combination an independent adviso
 - **Adoption inference**: what the main model did after delivery decides whether the advice counted (a mutating action / a rewrite after a final review / no signal observed).
 - **Budget gate**: per-session and per-day call caps; crossing one stops sending and the status panel says so.
 - **Effectiveness report**: `npm run report` prints the NO_CONCERNS rate, delivery rate, p50/p90, cost per advice, adoption rate and the final-review increment.
+- **Severity tiers** (0.8.3): structured findings; only blocker/concern send work back for a rewrite.
+- **Error fallback chain** (0.9.0): `fallbackRoute` retries once on a user-configured route, and only for rate-limit / 5xx / route-unavailable. Every failure carries a decidable `failureKind` and a visible "no advice was given this turn" message.
+- **Review row actions** (0.9.0): the row's "ignore" writes the user's explicit verdict to the decision log; "quote into composer" stays client-only.
+- **Privacy tiers and image gates** (0.9.0): `privacyTier=summary` sends only user and assistant text turns; images have a master switch, a count cap and a per-image size cap.
+- **Truncation visibility** (0.9.0): per-message / tool-arg / anchor clipping, whole-message omission and edited-payload truncation are all declared in the payload or the result instead of happening silently.
 - Zero-dependency modular frontend and a full offline unit-test suite.
 
 ## Next, by priority
@@ -27,8 +32,6 @@ The direction of this plugin: **give any model combination an independent adviso
 | High | Advisor effectiveness baseline | Build long-term metrics from `evaluation/samples-v3.json`: independent finding rate, restatement rate, miss rate, p90 latency, human adoption rate |
 | Medium | In-session follow-up from the advisor | Let the advisor ask the main model for more context on one point (still no tools) |
 | Medium | Strategy orchestration | Mix strategies within a session (e.g. checkpoint review early, hard-case consultation later) |
-| Medium | Severity tiers | Structured findings where only blocker/concern send work back for a rewrite, to cut the interruption rate further |
-| Medium | Error fallback chain | On 429 / 5xx / timeout / unavailable route, switch along a decidable rule and write every switch to the log |
 | Medium | More languages | Complete English UI text and docs; add Japanese, German and other locales |
 | Low | Team mode | Attach multiple advisors (different vendors) to one session and let the main model choose |
 | Low | Local-model advisor | Support purely local models as the advisor for privacy-sensitive scenarios |

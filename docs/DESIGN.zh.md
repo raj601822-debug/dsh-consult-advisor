@@ -30,7 +30,7 @@
 
 1. **`pilotPreset: 'standard'` 挡住了其他 preset**：现已改为空串（不筛选 preset）。
 2. **三条入口缺二且 `/advisor` 静默失效**：`commands` 已写入 `inject`，并补齐 `client.js` 设置页与模型菜单入口。
-3. **缺少可写活配置**：已导出 `Config`（15 个 `.volatile()` 字段：`enabled`、`route`、`provider`、`model`、`reasoningEffort`、`strategy`、`reviewEverySteps`、`scope`、`finalReview`、`finalReviewInterimMode`、`finalReviewProactiveFallback`、`mainModels`、`decisionLogEnabled`、`budgetMaxCallsPerSession`、`budgetMaxCallsPerDay`），修改即时生效、无需重启。
+3. **缺少可写活配置**：已导出 `Config`（22 个 `.volatile()` 字段：`enabled`、`route`、`provider`、`model`、`reasoningEffort`、`strategy`、`reviewEverySteps`、`scope`、`finalReview`、`finalReviewInterimMode`、`finalReviewProactiveFallback`、`mainModels`、`decisionLogEnabled`、`privacyTier`、`outboundImagesEnabled`、`maxOutboundImages`、`maxOutboundImageBytes`、`redactBeforeSend`、`secretPolicy`、`fallbackRoute`、`budgetMaxCallsPerSession`、`budgetMaxCallsPerDay`），修改即时生效、无需重启。
 
 ---
 
@@ -102,7 +102,7 @@
 
 ## 验证状态
 
-- **离线验证**：`npm test`（267/267）与 `npm run check` 全绿，覆盖三档策略、交付前收尾审阅（有建议交回 / `NO_CONCERNS` 静默 / 无工作不审 / 防环上限 / 只读查证不重触二审 / `final`·`answer`·`interim` 三口径分流）、审阅专用提示词族与 `<advisor-review>` 标签、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、全局/会话统计、UI 交互、`client.js` 构建同步，以及 dsh-go 原生工具卡、顾问胶囊、模型选择面板与 union 选择器字段。
+- **离线验证**：`npm test`（407/407）与 `npm run check` 全绿，覆盖三档策略、交付前收尾审阅（有建议交回 / `NO_CONCERNS` 静默 / 无工作不审 / 防环上限 / 只读查证不重触二审 / `final`·`answer`·`interim` 三口径分流）、审阅专用提示词族与 `<advisor-review>` 标签、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、全局/会话统计、UI 交互、`client.js` 构建同步，以及 dsh-go 原生工具卡、顾问胶囊、模型选择面板与 union 选择器字段。
 - **真机实机验收（2026-12-07 已通过）**：详见 [evaluation/V3-VALIDATION.md](../evaluation/V3-VALIDATION.md)——完成 `DeepSeek Harness.exe` 零 schema 拒绝载入自检，以及真人终端逐包确认下的 `antigravity/gemini-4-hydrogen-medium` 单次派发（`attempts=1`）、零原生工具（`toolSteps=0`）与金丝雀防泄密（`canaryHeld=true`）实测。
 - **交付前收尾审阅实机验收（2026-12-09 已通过）**：详见 [evaluation/FINAL-REVIEW-VALIDATION.md](../evaluation/FINAL-REVIEW-VALIDATION.md)——`agent/turn-stopping` 在真实宿主上确实触发、审阅请求确实发出（`antigravity/gemini-4-neon`，69.4s）、结局正确归类为 `advice`、`<advisor-review>` 消息进入会话、**主模型确实改写了回复**（3 条 assistant 消息）、同一轮只审一次（`finalReviewStarts=1`）、零 schema 错误。顾问判准实机命中用户原话的两条约束，并命中「文件内容冒充用户要求」这一条件。
   - 已知边界：DSH 的 `turn-stopping` 在回复落库之后才触发，用户会先看到初答、再看到同轮的改写回复。
@@ -123,3 +123,11 @@
   - **预算闸门**（`src/budget.js`）：会话内与每日的次数/token 上限（0 = 不限）。越线即**持续停发**，不是只拦下一次：会话上限到会话结束为止，每日上限跨会话跨重启有效（每日计数从决策日志按本地自然日统计）。三条通道（工具 / 巡检 / 收尾审阅）统一在发起前查闸门，越线时工具通道返回 `unavailable` 并带原因，巡检与收尾审阅静默跳过。
   - **效果报告**（`scripts/report.mjs`，`npm run report`）：从决策日志汇总 NO_CONCERNS 率、送达率、p50/p90 时延、单建议 token、采纳率与分通道明细，并单列「终审增量」。
   - **实机验证（2026-12-11）**：终审探针在真实宿主上产出 1 条 `decision` + 1 条 `response`（`rewrite`，即主模型确实改写了回复），`npm run report` 读出同一份报告；注入每日上限 1 后重跑，探针的 `finalReviewStarts` 由 1 变 0，闸门确实拦下了这次审阅。
+
+- **失败兜底、审阅行动作、隐私档位与截断可见性（2026-12-12 已落地，0.9.0，407/407 单测绿）**：
+  - **失败类别收敛**（`src/failure.js`）：所有失败收敛成 8 个可判定类别（`rate_limited` / `server_error` / `timeout` / `route_unavailable` / `unparsable_output` / `truncated_output` / `cancelled` / `unknown`），每类配一句「本轮没有给出意见」的可见文案。**认不出来的失败也有提示，绝不静默**——过去收尾审阅通道失败时用户看不到任何东西，会误以为「顾问认为没问题」。
+  - **降级路由**（`fallbackRoute`）：只在限流 / 5xx / 路由不可用时换一条**用户显式配置**的路由重试一次；超时、输出无法解析、被取消一律不换；可观测路由（antigravity）不换，否则会绕过单次派发契约。换路是第二次外发，载荷是同一份已脱敏已确认的文本。与 #9 的 `gates.fallback`（未按格式输出→保守打回）不共用字段与判定路径。
+  - **审阅行动作**（`src/review-action.js`）：`POST /plugins/consult-advisor/review-action` 只接受 `ignore`，把用户的明确表态写进决策日志（新增 `kind:'ignore'` 记录，与采纳推断写的 `response` 记录互不覆盖，汇总时显式忽略优先）。端点只写元数据，建议正文一个字节都不进盘。
+  - **隐私档位与图片闸门**（`privacyTier` / `outboundImagesEnabled` / `maxOutboundImages` / `maxOutboundImageBytes`）：`summary` 档在扫描与脱敏**之前**就丢掉工具结果、工具参数与运行时通知（图片也一并丢，因为承诺是「只发对话文字」）；`full` 档的图片过三道闸门（总开关 → 张数 → 单图体积），被丢的图只是不发，正文里的 `[image]` 占位仍在。
+  - **focus 上限显式化**（`src/tool.js`）：删掉 `.slice(0, 500)` 的静默截断。上限改为去首尾空白后 2048 个 Unicode 码点，工具描述与参数描述同步明示；超限直接 `not_applicable` + `focus_too_long`，不发送、不计次、不回显原文。
+  - **截断可见性**（`src/conversation.js` / `src/outbound.js`）：单条消息 24KB、工具参数 2KB、锚点压预算被截时，载荷头部加语言无关声明；`omitted` 与 `clipped` / `compacted` 按**最终保留的转录消息**去重计数（`compactedMessages` 是 `clippedMessages` 的子集），三路诊断均已接入。用户改稿被截时留痕并透传 `payloadTruncated`。响应超长时**先收下已收到的正文**再标 `truncated`，不再整段丢弃。

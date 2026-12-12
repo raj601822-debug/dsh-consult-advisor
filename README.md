@@ -125,6 +125,11 @@ rewrite its reply; if the advisor has nothing to say (`NO_CONCERNS`), it stays s
 - **Adoption inference**: what the main model does after delivery decides whether the advice counted — a mutating action records `write`, a rewrite after a final review records `rewrite`, and a turn that ends without either records `none`.
 - **Budget gate**: per-session and per-day caps on advisor calls (0 = unlimited); crossing a cap stops sending rather than blocking only the next call, the daily cap survives restarts, and the status panel says when sending stopped.
 - **Effectiveness report**: `npm run report` summarizes the NO_CONCERNS rate, delivery rate, p50/p90 latency, tokens per delivered advice, adoption rate and a per-channel breakdown, with the final-review increment called out separately.
+- **Visible failures**: every failure collapses into a decidable kind (rate-limited / 5xx / timeout / route unavailable / unparsable output / truncated output / cancelled / unknown), and each one says "no advice was given this turn" — an unrecognised failure is never silent.
+- **Fallback route**: with `fallbackRoute` set, a rate-limited / 5xx / unavailable main route is retried once on that route (timeouts, unparsable output and cancellation never fall back; observable routes never fall back, so the single-dispatch contract holds).
+- **Review row actions**: the review row can quote the advice into the composer or ignore it; "ignore" writes the user's explicit verdict to the decision log (metadata only) and takes precedence over inference in the report.
+- **Privacy tiers and image gates**: `privacyTier=summary` sends only user and assistant text turns; in `full` tier images pass a master switch, a count cap and a per-image size cap.
+- **Truncation visibility**: per-message, tool-arg, anchor-budget, whole-message and edited-payload clipping are all declared in the payload or the result instead of silently cutting the tail.
 - **Zero-dependency modular frontend**: sources under `client-src/` are assembled into a single `client.js` by a dependency-free script.
 
 ## DSH Go (phone)
@@ -174,6 +179,9 @@ See [SECURITY.md](.github/SECURITY.md) for details.
 | `finalReview` | Yes | Final review before delivery, default `true` (upstream 0.8.5 final review) |
 | `scope` / `mainModels` | Yes | `all` or `selected` (only listed main models) |
 | `decisionLogEnabled` | Yes | Decision log switch, default `true` (metadata only, never text) |
+| `privacyTier` | Yes | `full` sends the whole turn; `summary` sends only user/assistant text turns (tool results, tool args and runtime notices never leave the machine) |
+| `outboundImagesEnabled` / `maxOutboundImages` / `maxOutboundImageBytes` | Yes | Image gate: master switch, count cap (`0` = unlimited) and per-image byte cap |
+| `fallbackRoute` | Yes | `provider/model` retried once when the main route is rate-limited, 5xx or unavailable; empty disables fallback |
 | `budgetMaxCallsPerSession` / `budgetMaxCallsPerDay` | Yes | Per-session / per-day advisor call caps, `0` = unlimited |
 | `pilotPreset` | No (patch) | Pilot preset; empty means no filtering |
 | `maxConversationBytes` / `maxEvents` | No (patch) | Conversation byte budget / local event window limit |
