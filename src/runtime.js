@@ -473,9 +473,9 @@ export function createRuntime(options = {}) {
      * }} entry 本次调用摘要。
      */
     recordAdvisorCall(sessionId, entry) {
-      if (!entry) return
+      if (!entry) return ''
       applyStatEntry(globalStat, entry)
-      insights?.record?.({
+      const id = insights?.record?.({
         sessionId,
         channel: entry.channel
           ?? (entry.finalReview === true ? 'finalReview' : entry.proactive === true ? 'proactive' : 'tool'),
@@ -488,9 +488,11 @@ export function createRuntime(options = {}) {
         advice: entry.advice,
         // 严重度门限的元数据（只有计数与固定枚举，正文由 decision-log 侧白名单化后再落盘）。
         severity: entry.severity,
+        // 失败类别（固定枚举，不含上游原文）。
+        failureKind: entry.failureKind,
         turn: entry.turn,
       })
-      if (typeof sessionId !== 'string' || sessionId.length === 0) return
+      if (typeof sessionId !== 'string' || sessionId.length === 0) return id ?? ''
       let stat = sessionStats.get(sessionId)
       if (!stat) {
         if (sessionStats.size >= MAX_STATS_SESSIONS) {
@@ -501,6 +503,40 @@ export function createRuntime(options = {}) {
         sessionStats.set(sessionId, stat)
       }
       applyStatEntry(stat, entry)
+      return id ?? ''
+    },
+
+    /**
+     * 记录一次降级路由切换（主路由失败 → 换用户配置的备用路由再试一次）。
+     *
+     * 只写元数据：原路由、目标路由、失败类别。**不含任何正文**。
+     * @param {{sessionId?: string, channel?: string, from: string, to: string, reason: string, status?: string}} entry 切换信息。
+     * @returns {string} 记录 id。
+     */
+    recordAdvisorFallback(entry) {
+      if (!entry) return ''
+      insights?.recordFallback?.(entry)
+      return ''
+    },
+
+    /**
+     * 记录一次**用户主动忽略**某条顾问建议。
+     *
+     * 语义与采纳推断对齐：用户点「忽略」= 这条建议**没有采纳**（`RESPONSE.NONE`），
+     * 但来源不同——推断是「没观察到采纳信号」，用户明说是「我不采纳」。
+     * 因此它单独记一条 `kind:'ignore'`，不改写推断写出的 `response` 记录
+     * （决策日志只追加，两者互不覆盖）。
+     *
+     * 只写元数据：决策 id、会话 id、路由。**建议正文一个字节都不进盘**。
+     * @param {{sessionId?: string, decisionId?: string, route?: string}} entry 忽略信息。
+     * @returns {{id: string, recorded: boolean}} 记录 id 与是否真的落盘。
+     */
+    recordAdvisorIgnore(entry) {
+      if (!entry) return { id: '', recorded: false }
+      const result = insights?.recordIgnore?.(entry)
+      return result && typeof result === 'object'
+        ? { id: result.id ?? '', recorded: result.recorded === true }
+        : { id: '', recorded: false }
     },
 
     /**

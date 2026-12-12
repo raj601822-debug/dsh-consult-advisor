@@ -12,17 +12,20 @@
  * 这一层用**结构事实**（这一轮调了哪些工具）而不是措辞猜测来判断「中途汇报」，
  * 并且只在**高置信**时压掉这一次收尾审阅：
  *
- * 判定为「中途汇报（interim）」需要同时满足：
- *   1. 这一轮至少调过一次工具（没有工具的一轮是纯回答，属于交付）；
- *   2. 全部工具调用都归类为**只读**或**挂到稍后**——出现任何写类或无法分类的
- *      工具就按「这是交付」处理（宁可多审，不漏审）；
- *   3. 至少有一次「挂到稍后」的动作（注册定时任务、派发子代理、建看板卡片…），
- *      否则这只是一次普通只读查询，而只读查询的结论本身就是交付；
- *   4. 收尾回复明确在说「还在等什么」（等待类措辞）。
+ * 判定为「中途汇报（interim）」需要满足其一：
+ *   1. 这一轮**明确在等用户输入**（调了 `ask_user_question` / `request_user_input`）——
+ *      结构事实，不依赖措辞；
+ *   2. 全部工具调用都归类为**只读**或**挂到稍后**——出现任何写类就按「这是交付」处理
+ *      （宁可多审，不漏审）；**且**至少有一次「挂到稍后」的动作（注册定时任务、
+ *      派发子代理、建看板卡片…）；**且**收尾回复明确在说「还在等什么」（等待类措辞）。
  *
- * 条件 3 + 4 一起把两种情形分开：
+ * 条件 2 的三个子条件一起把两种情形分开：
  *   - 「用户要测试结论，回复『已启动，等结果』」→ 有挂起动作 + 等待措辞 → 中途汇报，不审；
  *   - 「用户只要把任务启动起来，回复『已按计划启动』」→ 有挂起动作但没有等待措辞 → 交付，照审。
+ *
+ * **未知工具（大多数 MCP 调用）不再默认按交付处理**——旧口径那样做会把
+ * 「查了个 MCP → 汇报中途进展」误判成交付并打回主模型。详见
+ * {@link classifyTurnDelivery} 的说明。
  */
 
 /** 工具语义分类。 */
@@ -119,6 +122,28 @@ const ASYNC_TOOLS = new Set([
 
 /** 通用外壳：同一条命令可能只读也可能写，靠命令文本再判一层。 */
 const SHELL_TOOLS = new Set(['bash', 'pwsh', 'shell', 'run_command', 'terminal', 'ops_bash'])
+
+/**
+ * 明确在等用户输入的工具。
+ *
+ * 模型主动问了用户一个问题（而不是自己把活干完），这一轮就**停在问题上**：
+ * 后面还有回复要等用户给出答案，所以它是「中途汇报」而不是「交付」。
+ *
+ * 这是**结构事实**（调了这个工具），比回复措辞可靠——措辞可以写得含糊，
+ * 「问了用户」这件事不会。
+ */
+const WAITING_FOR_USER_TOOLS = new Set(['ask_user_question', 'request_user_input'])
+
+/**
+ * 判断一次工具调用是不是「在等用户回答」。
+ * @param {unknown} name 工具名。
+ * @returns {boolean} 是否在等用户输入。
+ */
+export function isWaitingForUserCall(name) {
+  const key = typeof name === 'string' ? name.trim().toLowerCase() : ''
+  if (key === '') return false
+  return WAITING_FOR_USER_TOOLS.has(key)
+}
 
 /** 只读命令动词（出现在命令开头时视为只读）。 */
 const READONLY_SHELL_VERBS = /^(?:get-content|get-item|get-childitem|get-process|get-service|get-date|get-location|select-string|measure-object|test-path|resolve-path|compare-object|cat|ls|dir|head|tail|wc|grep|rg|find|stat|type|more|where|which|tasklist|echo|write-output|select-object|sort-object|format-table|out-string|print|git\s+(?:status|diff|log|show|branch))\b/i
@@ -264,9 +289,28 @@ export function hasArtifactClaim(text) {
 
 /**
  * 判定这一轮的交付类型：
- * - `'final'`：实质产物交付（有写操作、未知工具、非等待的挂起动作，或零写入却声称改了产物）；
- * - `'interim'`：中途汇报（无写、无未知、有挂起动作且回复明确在等待）；
- * - `'answer'`：纯只读回答（全部只读且回复未声称改动产物，收尾审阅换用回答口径而非关闸）。
+ * - `'final'`：实质产物交付（有写类工具，或零写入却声称改了产物）；
+ * - `'interim'`：中途汇报（明确在等用户输入，或有挂起动作且回复明确在等待）；
+ * - `'answer'`：纯只读回答（没有交付类证据且回复未声称改动产物，收尾审阅换用回答口径而非关闸）。
+ *
+ * 未知工具不再默认按「交付」处理
+ * ------------------------------
+ * 旧口径把「出现任何无法分类的工具」都当作交付证据（`summary.unknown > 0 → 'final'`）。
+ * 那个口径**太保守**：绝大多数 MCP 工具（`mcp__x__y` 这类）无法归类，于是
+ * 「查了个 MCP → 汇报中途进展」这种回合被当成「已经交付」，收尾审阅按**产物交付
+ * 口径**（`REVIEW_NOTE_FINAL`）去审，顾问于是把「还在跑、稍后复查」当成谎报并
+ * 打回主模型——用户根本没让交付什么，却被打回一次。
+ *
+ * 现在的口径：
+ * - **交付类证据只有一份白名单**：明确写类工具（`MUTATING_TOOLS`），或回复里
+ *   声称改了产物（`hasArtifactClaim`）。shell 命令仍按原口径保守处理
+ *   （判不出只读就算有副作用）——shell 真的可能写文件，而 MCP 调用多半只是查询。
+ * - **未知工具不再加证据**：它既不证明交付，也不证明中途汇报。
+ * - **明确在等用户输入是独立信号**：模型主动问了用户问题（`ask_user_question`
+ *   / `request_user_input`），这一轮就停在问题上，判为中途汇报。
+ *
+ * 覆盖没有丢：未知工具 + 声称改了产物仍然判 `'final'`（谎报照审）；纯只读回答
+ * 判 `'answer'`（**照样审**，只是换用回答口径，不是关闸）。
  *
  * @param {readonly {name?: string, args?: unknown}[]} calls 这一轮的工具调用。
  * @param {unknown} reply 这一轮的收尾回复正文。
@@ -276,9 +320,14 @@ export function classifyTurnDelivery(calls, reply) {
   const list = Array.isArray(calls) ? calls : []
   if (list.length === 0) return 'final'
   const summary = classifyToolCalls(list)
+  // ① 交付类证据：写类工具。
   if (summary.mutating > 0) return 'final'
-  if (summary.unknown > 0) return 'final'
+  // ② 明确在等用户输入：这一轮停在问题上，不是交付。
+  if (list.some(call => isWaitingForUserCall(call?.name))) return 'interim'
+  // ③ 挂起动作 + 等待措辞 → 中途汇报；只有挂起动作 → 按交付处理。
   if (summary.async > 0) return isPendingReport(reply) ? 'interim' : 'final'
+  // ④ 零写入却声称改了产物 → 谎报，按交付口径严审（未知工具也挡不住这条）。
   if (hasArtifactClaim(reply)) return 'final'
+  // ⑤ 其余（含未知工具，如大多数 MCP 调用）→ 按「回答」口径审，不按交付口径。
   return 'answer'
 }

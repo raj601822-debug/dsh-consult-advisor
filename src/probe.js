@@ -6,6 +6,7 @@
  */
 
 import { requestAdvisor } from './advisor-client.js'
+import { MAX_BODY_BYTES, readJsonBody, rejectIfUntrusted, sendJson } from './http-route.js'
 import { makePhaseSignal } from './runtime.js'
 
 /** 测活 HTTP 路由路径。 */
@@ -18,7 +19,7 @@ export const STATS_ROUTE_PATH = '/plugins/consult-advisor/stats'
 export const DEFAULT_PROBE_TIMEOUT_MS = 45_000
 
 /** 测活请求体上限（字节）。 */
-const MAX_BODY_BYTES = 8192
+const MAX_PROBE_BODY_BYTES = MAX_BODY_BYTES
 
 /**
  * 发一次真实极短探活请求，验证顾问模型能否正常应答。
@@ -125,84 +126,6 @@ export async function probeAdvisorRoute(ctx, options = {}) {
   }
 }
 
-function headerValue(headers, name) {
-  if (!headers || typeof headers !== 'object') return ''
-  const target = name.toLowerCase()
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() !== target || value === undefined) continue
-    const first = Array.isArray(value) ? value[0] : value
-    return typeof first === 'string' ? first.trim() : ''
-  }
-  return ''
-}
-
-function isLoopbackHost(host) {
-  const bare = host.toLowerCase().replace(/:\d+$/, '')
-  return bare === 'localhost' || bare === '127.0.0.1' || bare === '[::1]' || bare === '::1'
-}
-
-function rejectIfUntrusted(ctx, req) {
-  const connection = typeof ctx?.get === 'function' ? ctx.get('connection') : undefined
-  if (typeof connection?.requestRejection === 'function') {
-    const rejection = connection.requestRejection({ headers: req.headers ?? {} })
-    if (typeof rejection === 'number') return rejection
-    if (rejection && typeof rejection === 'object' && typeof rejection.status === 'number') return rejection.status
-    return undefined
-  }
-  if (headerValue(req.headers, 'sec-fetch-site').toLowerCase() === 'cross-site') return 403
-  const origin = headerValue(req.headers, 'origin')
-  if (origin !== '' && !/^(?:dsh-app|app|vscode-webview):\/\//i.test(origin)) {
-    try {
-      const parsed = new URL(origin)
-      if (!isLoopbackHost(parsed.host)) return 403
-    } catch {
-      return 403
-    }
-  }
-  return undefined
-}
-
-function readJsonBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = []
-    let total = 0
-    req.on('data', chunk => {
-      total += chunk.length
-      if (total > MAX_BODY_BYTES) {
-        const error = new Error('body_too_large')
-        error.status = 413
-        reject(error)
-        return
-      }
-      chunks.push(chunk)
-    })
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8').trim()
-      if (raw === '') {
-        resolve({})
-        return
-      }
-      try {
-        const parsed = JSON.parse(raw)
-        resolve(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {})
-      } catch {
-        const error = new Error('invalid_json')
-        error.status = 400
-        reject(error)
-      }
-    })
-    req.on('error', reject)
-  })
-}
-
-function sendJson(res, statusCode, payload) {
-  const body = JSON.stringify(payload)
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-  })
-  res.end(body)
-}
 
 /**
  * 在宿主 webServer 上注册测活路由（`POST /plugins/consult-advisor/test`）。

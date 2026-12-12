@@ -2,191 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 
 import { buildClientSource } from '../scripts/build-client.mjs'
+import { collectText, createCordisLikeCtx, createReactHarness, findNodes, flush, loadClientModule } from './client-harness.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const CLIENT_PATH = path.resolve(HERE, '../client.js')
-
-/**
- * 加载 client.js 并注入假 React 与假 window.__ModuleLoader__。
- * @param {object} react 假 React 实现。
- * @returns {object} client 模块导出。
- */
-function loadClientModule(react, extraGlobals = {}) {
-  let loaded
-  const sandbox = {
-    console,
-    Promise,
-    Set,
-    Map,
-    Array,
-    Object,
-    String,
-    JSON,
-    setTimeout,
-    window: {
-      __ModuleLoader__: {
-        load(entry) { loaded = entry },
-      },
-      location: { origin: 'http://127.0.0.1:3000' },
-    },
-    ...extraGlobals,
-  }
-  const source = fs.readFileSync(CLIENT_PATH, 'utf8')
-  vm.runInNewContext(source, sandbox, { filename: CLIENT_PATH })
-  assert.ok(loaded && typeof loaded.factory === 'function', 'client.js should call __ModuleLoader__.load')
-  return loaded.factory(specifier => {
-    if (specifier === 'react') return react
-    throw new Error(`unexpected require: ${specifier}`)
-  })
-}
-
-/**
- * 忠实模拟 Cordis 的 inject + effect 语义：
- * `effect(fn)` 会立即执行 `fn`，仅把返回值注册为清理闭包。
- * @returns {object} 假 Cordis 上下文与服务注入工具。
- */
-function createCordisLikeCtx() {
-  const services = new Map()
-  const waiters = []
-  const disposers = []
-
-  const trySatisfy = waiter => {
-    if (waiter.active) return
-    if (!waiter.deps.every(dep => services.has(dep))) return
-    waiter.active = true
-    const scope = {
-      effect(fn) {
-        const cleanup = fn()
-        if (typeof cleanup === 'function') disposers.push(cleanup)
-        return cleanup ?? (() => {})
-      },
-    }
-    for (const dep of waiter.deps) {
-      const rootKey = dep.split('.')[0]
-      if (!(rootKey in scope)) scope[rootKey] = services.get(rootKey) ?? services.get(dep)
-    }
-    waiter.cb(scope)
-  }
-
-  return {
-    provide(name, value) {
-      services.set(name, value)
-      for (const waiter of waiters) trySatisfy(waiter)
-    },
-    inject(deps, cb) {
-      const waiter = { deps, cb, active: false }
-      waiters.push(waiter)
-      trySatisfy(waiter)
-    },
-    dispose() {
-      for (const cleanup of disposers.splice(0)) cleanup()
-    },
-  }
-}
-
-/**
- * 极简 React hook 驱动器，支持多次 render、useState、useEffect、useSyncExternalStore。
- * @returns {object} React API + 渲染辅助。
- */
-function createReactHarness() {
-  let currentStates = []
-  let currentEffects = []
-  let stateCursor = 0
-  let effectCursor = 0
-  let pendingEffects = []
-  let activeSubs = []
-  let activeComponent = null
-  let activeProps = null
-
-  const createElement = (type, props, ...children) => ({ type, props, children })
-
-  const useState = initial => {
-    const idx = stateCursor++
-    if (!(idx in currentStates)) currentStates[idx] = initial
-    const setState = updater => {
-      const prev = currentStates[idx]
-      const next = typeof updater === 'function' ? updater(prev) : updater
-      if (!Object.is(prev, next)) {
-        currentStates[idx] = next
-      }
-    }
-    return [currentStates[idx], setState]
-  }
-
-  const useEffect = (fn, deps) => {
-    const idx = effectCursor++
-    const prev = currentEffects[idx]
-    const changed = prev === undefined
-      || deps === undefined
-      || deps.length !== prev.deps.length
-      || deps.some((d, i) => !Object.is(d, prev.deps[i]))
-    if (changed) {
-      pendingEffects.push(() => {
-        prev?.cleanup?.()
-        const cleanup = fn()
-        currentEffects[idx] = { deps: deps ? [...deps] : undefined, cleanup }
-      })
-    }
-  }
-
-  const useSyncExternalStore = (subscribe, getSnapshot) => {
-    const unsub = subscribe(() => {})
-    if (typeof unsub === 'function') activeSubs.push(unsub)
-    return getSnapshot()
-  }
-
-  const render = (Component, props = {}) => {
-    activeComponent = Component
-    activeProps = props
-    for (const unsub of activeSubs.splice(0)) unsub()
-    stateCursor = 0
-    effectCursor = 0
-    pendingEffects = []
-    const tree = activeComponent(activeProps)
-    for (const run of pendingEffects.splice(0)) run()
-    return tree
-  }
-
-  return {
-    react: { createElement, useState, useEffect, useSyncExternalStore },
-    render,
-    rerender: () => render(activeComponent, activeProps),
-    unmount() {
-      for (const unsub of activeSubs.splice(0)) unsub()
-      for (const eff of currentEffects) eff?.cleanup?.()
-      currentStates = []
-      currentEffects = []
-      stateCursor = 0
-      effectCursor = 0
-      activeComponent = null
-      activeProps = null
-    },
-  }
-}
-
-function collectText(node) {
-  if (node === null || node === undefined || typeof node === 'boolean') return []
-  if (typeof node === 'string' || typeof node === 'number') return [String(node)]
-  if (Array.isArray(node)) return node.flatMap(collectText)
-  return collectText(node.children)
-}
-
-function findNodes(node, predicate, out = []) {
-  if (node === null || node === undefined || typeof node !== 'object') return out
-  if (Array.isArray(node)) {
-    for (const item of node) findNodes(item, predicate, out)
-    return out
-  }
-  if (predicate(node)) out.push(node)
-  findNodes(node.children, predicate, out)
-  return out
-}
-
-const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 
 test('scope.effect 不会把刚拿到的 form/remote/locale 句柄立即清成 null', async () => {
   const harness = createReactHarness()
@@ -1133,6 +955,7 @@ test('交付前审阅节点定义：仅独占认领自己的 <advisor-review> �
         kind: 'plugin:consult-advisor',
         form: 'notice',
         summary: 'Advisor final review (route=antigravity/gemini-4-neon, outcome=advice)',
+        decisionId: 'd-mfk3n2-1',
       },
       content: [{
         type: 'text',
@@ -1188,6 +1011,141 @@ test('交付前审阅节点定义：仅独占认领自己的 <advisor-review> �
   // 否则会被宿主并进「已调用工具」那一组过程折叠，折叠状态下整行不可见。
   assert.equal(node.groupTree, 'turn')
   assert.equal(node.data.advice, 'Use data from report.md.\nKeep reply to one sentence.')
+  // 关联令牌（决策 id）从 source 透传到节点数据：客户端「忽略」按钮靠它
+  // 把用户的表态挂回**正确的**那条建议上。
+  assert.equal(state.decisionId, 'd-mfk3n2-1')
+  assert.equal(node.data.decisionId, 'd-mfk3n2-1')
+})
+
+test('交付前审阅行两个动作：忽略回传关联令牌（不含正文），引用到输入框不自动发送', async () => {
+  const harness = createReactHarness()
+  const posted = []
+  const mod = loadClientModule(harness.react, {
+    fetch: (url, init) => {
+      posted.push({ url: String(url), body: init?.body })
+      return Promise.resolve({
+        status: 200,
+        json: () => Promise.resolve({ ok: true, status: 'ok', id: 'i-1' }),
+      })
+    },
+  })
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+
+  ctx.provide('locale', {
+    getSnapshot: () => ({ active: 'zh-CN' }),
+    subscribe: () => () => {},
+  })
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+  ctx.provide('uiConversation', { events: { register: () => () => {} } })
+
+  mod.apply(ctx)
+  const nodeReg = registrations.find(r => r.meta.name === 'conversation.chat.node' && r.meta.key === 'advisor-review')
+  assert.ok(nodeReg, '应注册 advisor-review 节点渲染器')
+
+  const advice = '请按 report.md 里的数值重写，并压成一句话。'
+  const reviewNode = {
+    key: 'node-rev-1',
+    kind: 'advisor-review',
+    anchorSeq: 12,
+    data: {
+      id: 'rev-1',
+      seq: 12,
+      time: 1700000000000,
+      route: 'antigravity/gemini-4-neon',
+      outcome: 'advice',
+      summary: 'Advisor final review (route=antigravity/gemini-4-neon, outcome=advice)',
+      advice,
+      decisionId: 'd-mfk3n2-1',
+    },
+  }
+
+  const quoted = []
+  const submitted = []
+  const inputActions = {
+    insertQuote: (text) => { quoted.push(text); return true },
+    submit: () => { submitted.push('submit'); return true },
+  }
+
+  // 1) 展开后出现两个动作按钮。
+  let tree = harness.render(nodeReg.component, { node: reviewNode, inputActions, sessionId: 'sess-1' })
+  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-reviewRowBtn')[0].props.onClick()
+  tree = harness.rerender()
+  const actions = findNodes(tree, n => n.props?.['data-advisor-review-action'] !== undefined)
+  assert.equal(actions.length, 2, '应有「忽略」与「引用到输入框」两个动作')
+  assert.ok(actions.some(n => n.props['data-advisor-review-action'] === 'ignore'))
+  assert.ok(actions.some(n => n.props['data-advisor-review-action'] === 'quote'))
+
+  // 2) 「引用到输入框」把建议正文插进输入框，且**不自动发送**。
+  actions.find(n => n.props['data-advisor-review-action'] === 'quote').props.onClick()
+  assert.deepEqual(quoted, [advice], '建议正文应原样进输入框')
+  assert.deepEqual(submitted, [], '引用到输入框不得自动发送')
+
+  // 3) 「忽略」只回传关联令牌（决策 id），请求体不含建议正文。
+  actions.find(n => n.props['data-advisor-review-action'] === 'ignore').props.onClick()
+  await flush()
+  await flush()
+  assert.equal(posted.length, 1, '应向宿主发一次审阅动作请求')
+  assert.ok(posted[0].url.endsWith('/plugins/consult-advisor/review-action'))
+  const payload = JSON.parse(posted[0].body)
+  assert.equal(payload.action, 'ignore')
+  assert.equal(payload.decisionId, 'd-mfk3n2-1')
+  assert.equal(payload.sessionId, 'sess-1')
+  assert.ok(!posted[0].body.includes('report.md'), '请求体不得含建议正文')
+
+  harness.unmount()
+  ctx.dispose()
+})
+
+test('交付前审阅行：没有决策 id 时不显示「忽略」，不让用户点注定挂不上的动作', () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+
+  ctx.provide('locale', {
+    getSnapshot: () => ({ active: 'zh-CN' }),
+    subscribe: () => () => {},
+  })
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+  ctx.provide('uiConversation', { events: { register: () => () => {} } })
+
+  mod.apply(ctx)
+  const nodeReg = registrations.find(r => r.meta.name === 'conversation.chat.node' && r.meta.key === 'advisor-review')
+  assert.ok(nodeReg)
+
+  const reviewNode = {
+    key: 'node-rev-1',
+    kind: 'advisor-review',
+    anchorSeq: 12,
+    data: {
+      id: 'rev-1',
+      seq: 12,
+      time: 1700000000000,
+      route: 'antigravity/gemini-4-neon',
+      outcome: 'advice',
+      summary: 'Advisor final review (route=antigravity/gemini-4-neon, outcome=advice)',
+      advice: '请按 report.md 里的数值重写。',
+      decisionId: '',
+    },
+  }
+
+  const inputActions = { insertQuote: () => true }
+  let tree = harness.render(nodeReg.component, { node: reviewNode, inputActions, sessionId: 'sess-1' })
+  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-reviewRowBtn')[0].props.onClick()
+  tree = harness.rerender()
+  const actions = findNodes(tree, n => n.props?.['data-advisor-review-action'] !== undefined)
+  assert.equal(actions.length, 1)
+  assert.equal(actions[0].props['data-advisor-review-action'], 'quote')
+
+  harness.unmount()
+  ctx.dispose()
 })
 
 test('交付前审阅 UI：注册 AdvisorReviewRow 与 turnTail 修订尾注，可展开查看建议', async () => {

@@ -10,13 +10,14 @@
 import {
   MAX_MESSAGE_BYTES,
   MAX_TOOL_ARGS_BYTES,
-  clipMessageText,
+  clip,
   compactConversation,
-  formatToolArgs,
+  formatToolArgsWithMeta,
   parseToolArgs,
   trimConversation,
 } from './conversation.js'
 import { advisorBrevityHint } from './policy.js'
+import { cutToBytes } from './redaction.js'
 import {
   maskSecrets,
   sanitizeStructuredValue,
@@ -69,6 +70,18 @@ export async function readSessionSnapshot(ctx, runtime, session, signal, observe
 export function renderConversation(trim, phase, note = '', options = {}) {
   const lines = []
   lines.push(`[Review phase: ${phase}]`)
+  if (options.privacyTier === 'summary') {
+    // 明说这份转录是摘要档：顾问不该以为自己看到了工具结果。
+    lines.push('[Privacy tier: summary — tool results, tool arguments and runtime notices were not included]')
+  }
+  // 单条消息被截的声明：顾问看到的**每一条**正文都可能是残缺的。
+  //
+  // 为什么必须声明：单条消息按 24KB 截、工具参数按 2KB 截，**丢的是尾部**，
+  // 而工具结果与产物说明恰恰常在尾部。顾问若不知道，看到的只是半截，
+  // 很容易据此判「产物没交付」而误报 blocker。
+  if (Number.isFinite(options.clippedMessages) && options.clippedMessages > 0) {
+    lines.push(`[${options.clippedMessages} message(s) in this transcript were cut off at a per-message size limit — their tails are missing]`)
+  }
   if (trim.omitted > 0) {
     lines.push(`[${trim.omitted} earlier message(s) omitted to fit the context window]`)
   }
@@ -137,11 +150,133 @@ function resolveRawArgsString(message) {
   return ''
 }
 
+/**
+ * 隐私档位 `summary`：只保留**用户与助手的文字轮次**。
+ *
+ * 丢弃的是本机产生的中间物：工具结果、工具调用参数、运行时通知。
+ * 这些往往包含文件内容、路径与命令输出——正是最不该外送的部分。
+ *
+ * **图片也一并丢弃**：图片挂在用户/助手消息上，只按 role 过滤是滤不掉的；
+ * 而这一档的承诺是「只发对话文字」，留着图就是承诺不实。
+ * 想要带图的审阅请留在 `full` 档，那里有独立的图片开关与上限。
+ * @param {object[]} messages 重建后的对话。
+ * @returns {{messages: object[], dropped: number}} 摘要档对话与被丢弃的条数。
+ */
+export function summarizeConversation(messages) {
+  if (!Array.isArray(messages)) return { messages: [], dropped: 0 }
+  const kept = []
+  let dropped = 0
+  for (const message of messages) {
+    if (message?.role === 'user' || message?.role === 'assistant') {
+      // 这一档只发文字：图片留在本机。
+      kept.push(message.images === undefined ? message : { ...message, images: [] })
+      continue
+    }
+    dropped += 1
+  }
+  return { messages: kept, dropped }
+}
+
+/**
+ * 估算一张图片的编码字节数。
+ *
+ * 内联图片（`data` 是 base64）按 base64 长度反推；引用图片（`attachment`）
+ * 用宿主给的精确字节数；两者都拿不到时返回 0（表示「未知」，不因此拦下）。
+ * @param {unknown} image 图片块。
+ * @returns {number} 字节数（0 = 未知）。
+ */
+export function imageBytes(image) {
+  if (image === null || typeof image !== 'object') return 0
+  const attachmentBytes = image.attachment?.bytes
+  if (typeof attachmentBytes === 'number' && Number.isFinite(attachmentBytes) && attachmentBytes >= 0) {
+    return attachmentBytes
+  }
+  const data = image.data
+  if (typeof data === 'string' && data.length > 0) {
+    // base64：每 4 个字符约 3 字节（去掉补位）。
+    const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
+    return Math.max(0, Math.floor((data.length * 3) / 4) - padding)
+  }
+  return 0
+}
+
+/**
+ * 按外发图片的闸门过滤图片。
+ *
+ * 三道闸门依次生效：总开关 → 数量上限 → 单图体积上限。
+ * 被丢掉的图片不报错，只是**不发**（正文里的 `[image]` 占位仍在，
+ * 所以顾问仍知道「这里有过一张图」，但看不到图本身）。
+ * @param {object[]} images 图片块。
+ * @param {{enabled?: boolean, maxImages?: number, maxBytes?: number}} limits 闸门设置。
+ * @returns {{images: object[], dropped: number}} 留下的图片与被丢掉的张数。
+ */
+export function applyImageLimits(images, limits) {
+  const list = Array.isArray(images) ? images : []
+  if (limits?.enabled === false) return { images: [], dropped: list.length }
+  const maxImages = typeof limits?.maxImages === 'number' && Number.isSafeInteger(limits.maxImages) && limits.maxImages >= 0
+    ? limits.maxImages
+    : 0
+  const maxBytes = typeof limits?.maxBytes === 'number' && Number.isSafeInteger(limits.maxBytes) && limits.maxBytes > 0
+    ? limits.maxBytes
+    : 0
+  const kept = []
+  let dropped = 0
+  for (const image of list) {
+    if (maxImages > 0 && kept.length >= maxImages) {
+      dropped += 1
+      continue
+    }
+    const bytes = imageBytes(image)
+    if (maxBytes > 0 && bytes > maxBytes) {
+      dropped += 1
+      continue
+    }
+    kept.push(image)
+  }
+  return { images: kept, dropped }
+}
+
+/**
+ * 把用户在确认预览里**改过**的请求包再走一遍外发闸门。
+ *
+ * 改过的文本是用户自己写的，但它**照样要过凭据扫描与打码**：编辑不等于豁免。
+ * 另外按对话字节上限裁剪，免得一份超长改稿把上下文窗口撑爆。
+ * @param {string} edited 用户改过的文本。
+ * @param {{secretPolicy?: string, redactBeforeSend?: boolean, maxConversationBytes?: number}} options 外发选项。
+ * @returns {{blocked: true}|{blocked: false, text: string, truncated: boolean}} 处理结果。
+ */
+export function applyEditedPayload(edited, options) {
+  const raw = typeof edited === 'string' ? edited : ''
+  if (raw.trim() === '') return { blocked: true }
+  if (options?.secretPolicy === 'block' && scanHighConfidenceSecrets(raw).length > 0) {
+    return { blocked: true }
+  }
+  const sanitizeOpts = { mask: true, scrub: options?.redactBeforeSend === true }
+  const cleaned = sanitizeText(raw, sanitizeOpts)
+  const maxBytes = typeof options?.maxConversationBytes === 'number' && options.maxConversationBytes > 0
+    ? options.maxConversationBytes
+    : 120000
+  const cut = cutToBytes(cleaned, maxBytes)
+  // 截断必须**留痕**：用户改的稿尾部被无声切掉时，用户和顾问都该知道。
+  // 之前这里直接取 `.text`，把 `.truncated` 丢了——改稿被截时用户毫无察觉。
+  if (!cut.truncated) return { blocked: false, text: cut.text, truncated: false }
+  return {
+    blocked: false,
+    text: `${cut.text}\n\n[Your edited request package was cut off here at the conversation size limit; the tail was not sent.]`,
+    truncated: true,
+  }
+}
+
 export function prepareAdvisorOutbound(messages, options) {
+  // 隐私档位先于一切：'summary' 档只让**用户与助手的文字轮次**进入外发管线，
+  // 工具结果 / 工具参数 / 运行时通知一律不出本机（在扫描与脱敏之前就丢掉）。
+  const tier = options.privacyTier === 'summary' ? 'summary' : 'full'
+  const source = Array.isArray(messages) ? messages : []
+  const tiered = tier === 'summary' ? summarizeConversation(source) : { messages: source, dropped: 0 }
   // 先对每条消息的完整未截断原文与结构化参数做一次性纯数据快照：
   // 1. 消除 buildConversation 预截断（24KB/2KB）造成的跨边界半截凭据；
   // 2. 丢弃自有/继承 toJSON 与函数叶子，且避免带副作用 getter 在扫描与脱敏两次读取间产生 TOCTOU。
-  const prepared = messages.map(message => {
+  const prepared = tiered.messages.map(message => {
     const fullContent = typeof message?.rawContent === 'string'
       ? message.rawContent
       : String(message?.content ?? '')
@@ -187,17 +322,18 @@ export function prepareAdvisorOutbound(messages, options) {
       ...rest
     } = message
     const effectiveArgsMaxBytes = typeof argsMaxBytes === 'number' ? argsMaxBytes : MAX_TOOL_ARGS_BYTES
-    let nextArgs
+    let formattedArgs
     if (argsSnapshot !== undefined) {
       const cleaned = sanitizeStructuredValue(argsSnapshot, {
         ...sanitizeOpts,
         maxStringBytes: effectiveArgsMaxBytes + 1024,
       })
-      nextArgs = formatToolArgs(cleaned, typeof argsMaxBytes === 'number' ? argsMaxBytes : undefined)
+      formattedArgs = formatToolArgsWithMeta(cleaned, effectiveArgsMaxBytes)
     } else if (rawArgsString.length > 0) {
       const cleanedRawArgs = sanitizeText(rawArgsString, sanitizeOpts)
-      nextArgs = formatToolArgs(cleanedRawArgs, effectiveArgsMaxBytes)
+      formattedArgs = formatToolArgsWithMeta(cleanedRawArgs, effectiveArgsMaxBytes)
     }
+    let nextArgs = formattedArgs?.text
     // 纵深防线：序列化后的最终 Args 文本复扫/复打码，防止任何序列化边缘形态残余高置信凭据。
     if (typeof nextArgs === 'string' && nextArgs.length > 0) {
       if (options.secretPolicy === 'block' && scanHighConfidenceSecrets(nextArgs).length > 0) {
@@ -206,15 +342,30 @@ export function prepareAdvisorOutbound(messages, options) {
       nextArgs = maskSecrets(nextArgs)
     }
     const cleanedContent = sanitizeText(fullContent, sanitizeOpts)
-    const clippedContent = clipMessageText(cleanedContent, MAX_MESSAGE_BYTES)
+    const clippedContent = clip(cleanedContent, MAX_MESSAGE_BYTES)
     sanitized.push({
       ...rest,
       ...(typeof nextArgs === 'string' && nextArgs.length > 0 ? { args: nextArgs } : {}),
-      content: clippedContent,
+      ...(clippedContent.truncated || formattedArgs?.truncated ? { clipped: true } : {}),
+      content: clippedContent.text,
     })
   }
   const scoped = options.contextMode === 'compact' ? compactConversation(sanitized) : sanitized
   const trim = trimConversation(scoped, options.maxConversationBytes)
+  // 只数窗口里保留的消息。正文、参数、压缩、锚点裁剪重叠时仍是一条。
+  let clippedMessages = 0
+  let compactedMessages = 0
+  for (const message of trim.messages) {
+    if (message.clipped || message.compacted) clippedMessages += 1
+    if (message.compacted) compactedMessages += 1
+  }
+  // 图片闸门：总开关 → 数量上限 → 单图体积上限。被丢掉的图片只是不发，
+  // 正文里的 `[image]` 占位仍在（顾问知道那里有过图，但看不到图）。
+  const imageGate = applyImageLimits(trim.images ?? [], {
+    enabled: options.outboundImagesEnabled !== false,
+    maxImages: options.maxOutboundImages,
+    maxBytes: options.maxOutboundImageBytes,
+  })
   let note = typeof options.note === 'string' && options.note.length > 0
     ? sanitizeText(options.note, sanitizeOpts)
     : ''
@@ -225,6 +376,20 @@ export function prepareAdvisorOutbound(messages, options) {
   const payloadText = renderConversation(trim, options.phase, note, {
     maxOutputTokens: options.maxOutputTokens,
     advisorMode: options.advisorMode,
+    privacyTier: tier,
+    clippedMessages,
   })
-  return { blocked: false, trim, images: trim.images ?? [], payloadText }
+  return {
+    blocked: false,
+    trim,
+    images: imageGate.images,
+    payloadText,
+    // 元数据（供调用方写诊断与展示）：这轮丢了多少工具类内容、多少张图、多少条被截。
+    tier,
+    tierDroppedMessages: tiered.dropped,
+    imagesDropped: imageGate.dropped,
+    clippedMessages,
+    compactedMessages,
+    omittedMessages: trim.omitted,
+  }
 }

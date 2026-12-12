@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { createFinalReviewHook, buildFinalReviewMessage } from '../src/final-review.js'
+import { createInsights } from '../src/insights.js'
 import { createRuntime } from '../src/runtime.js'
 import { buildAdvisorPolicy } from '../src/policy.js'
 import {
@@ -180,6 +181,38 @@ test('交付前审阅：模型干了活（写产物）且顾问有新发现时�
   assert.equal(stats.finalReviewNoConcerns, 0)
 })
 
+test('关联令牌（端到端）：决策 id 从决策日志一路透到注入消息的 source，客户端据此回传', async () => {
+  const ctx = makeCtx('Check the sign handling in src/a.js')
+  // 必须带观测层：决策 id 是观测层写决策记录时生成的，没有它就没有令牌。
+  const insights = createInsights({
+    readConfig: () => ({ decisionLogEnabled: false }),
+    now: () => 1_700_000_000_000,
+  })
+  const runtime = createRuntime({ insights })
+  const session = { id: 's-token', header: { delegationDepth: 0, isSeeded: false } }
+  const agent = makeAgent(session)
+
+  runtime.recordSessionEvent(session, userMessage('Fix the parser'), 100)
+  runtime.recordSessionEvent(session, toolCall('write'), 100)
+  runtime.recordSessionEvent(session, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } }, 100)
+
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => CONFIG,
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+
+  await hook({ agent, turn: 1, signal: new AbortController().signal })
+
+  assert.equal(agent.injected.length, 1)
+  const token = agent.injected[0].source?.decisionId
+  assert.equal(typeof token, 'string', '注入消息必须带决策 id 令牌')
+  assert.match(token, /^d-[0-9a-z]+-[0-9a-z]+$/, `令牌形状不对：${token}`)
+  // 令牌里绝不含建议正文。
+  assert.ok(!JSON.stringify(agent.injected[0].source).includes('Check the sign handling'))
+})
+
 test('交付前审阅：顾问说 NO_CONCERNS 时不打扰主模型（静默结局）', async () => {
   const ctx = makeCtx('NO_CONCERNS')
   const runtime = createRuntime()
@@ -341,7 +374,7 @@ test('交付前审阅：零写入却声称已修改文件时，不走回答口�
   assert.ok(!sent.includes(REVIEW_NOTE_ANSWER))
 })
 
-test('交付前审阅：顾问调用失败时 fail-open，回合照常关闭', async () => {
+test('交付前审阅：顾问调用失败时 fail-open，回合照常关闭，但失败必须看得见', async () => {
   const ctx = {
     calls: [],
     get: () => undefined,
@@ -360,7 +393,12 @@ test('交付前审阅：顾问调用失败时 fail-open，回合照常关闭', a
     logger: { info() {}, warn() {}, error() {} },
   }
   const runtime = createRuntime()
-  const session = { id: 's-fail', header: { delegationDepth: 0, isSeeded: false } }
+  const appended = []
+  const session = {
+    id: 's-fail',
+    header: { delegationDepth: 0, isSeeded: false },
+    append(type, data, opts) { appended.push({ type, data, opts }); return { seq: appended.length } },
+  }
   const agent = makeAgent(session)
   runtime.recordSessionEvent(session, userMessage('Fix the parser'), 100)
   runtime.recordSessionEvent(session, toolCall('read'), 100)
@@ -374,9 +412,25 @@ test('交付前审阅：顾问调用失败时 fail-open，回合照常关闭', a
   await hook({ agent, turn: 1, signal: new AbortController().signal })
 
   assert.equal(agent.injected.length, 0, '失败时不应注入建议')
+  assert.equal(agent.steered.length, 0, '失败时不应 steer 主模型')
   const stats = runtime.statsOf('s-fail')
   assert.equal(stats.finalReviewCalls, 1)
   assert.equal(stats.finalReviewAdvices, 0)
+
+  // 但失败**必须看得见**：往会话里挂一条 notice，说明本轮没给出意见。
+  // （否则用户会把「顾问没应答」误读成「顾问认为没问题」。）
+  assert.equal(appended.length, 1, '失败应挂一条可见提示')
+  assert.equal(appended[0].type, 'user/message')
+  assert.equal(appended[0].data.source.kind, 'plugin:consult-advisor')
+  assert.equal(appended[0].data.source.form, 'notice')
+  assert.ok(
+    appended[0].data.source.summary.includes('outcome=failed'),
+    `notice 摘要应标出失败结局：${appended[0].data.source.summary}`,
+  )
+  const text = appended[0].data.content[0].text
+  assert.ok(text.includes('server_error'), '提示应写明失败类别')
+  assert.ok(text.includes('本轮没有给出意见'), '提示应点明本轮没有给出意见')
+  assert.ok(text.startsWith('<advisor-review>'), '提示应声明「不是用户的话」')
 })
 
 test('会话重建：<advisor-review> 建议与普通巡检 notice 分开命名，且 notice 摘要语言无关', () => {
@@ -392,6 +446,15 @@ test('会话重建：<advisor-review> 建议与普通巡检 notice 分开命名�
   assert.equal(conv.messages.length, 2)
   assert.equal(conv.messages[1].name, 'advisor_review')
   assert.ok(conv.messages[1].content.includes(ADVISOR_REVIEW_OPENING_TAG))
+})
+
+test('关联令牌：审阅消息带决策 id，且令牌里没有建议正文', () => {
+  const advice = '请按 report.md 里的数值重写。'
+  const withToken = buildFinalReviewMessage({ advice, route: 'custom-gpt/gpt-6.2-sol', decisionId: 'd-mfk3n2-1' })
+  assert.equal(withToken.source.decisionId, 'd-mfk3n2-1')
+  assert.ok(!JSON.stringify(withToken.source).includes('report.md'), '令牌信封不得含建议正文')
+  // 没有决策 id 时不带这个字段（老路径与失败提示都走这里）。
+  assert.equal(buildFinalReviewMessage({ advice, route: 'x/y' }).source.decisionId, undefined)
 })
 
 // --- 痛点 2：实质交付 vs 只读巡检 / 异步等待 ---
@@ -478,8 +541,56 @@ test('interim 模式设为 review 时照审，但改用阶段巡检口径', asyn
   assert.ok(!text.includes(REVIEW_NOTE_FINAL), '不得拿「此刻没有东西留到以后」去审中途回合')
 })
 
-// --- 痛点 4：proactive 模式的早停兜底 ---
+test('回归（P1-2）：MCP 工具后的中途汇报走回答口径，不再被当成交付打回', async () => {
+  // 缺陷场景：主模型调了一个 MCP 工具（无法归类），然后汇报「还在跑，稍后复查」。
+  // 旧口径把它判成 'final' → 用 REVIEW_NOTE_FINAL（产物交付口径）去审 →
+  // 顾问把「还在跑、稍后复查」当谎报 → 打回主模型。用户根本没让交付什么。
+  const ctx = makeCtx('NO_CONCERNS')
+  const runtime = createRuntime()
+  const session = { id: 's-mcp-interim', header: { delegationDepth: 0, isSeeded: false } }
+  const agent = makeAgent(session)
 
+  runtime.recordSessionEvent(session, userMessage('跟进后台任务进展'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('mcp__context7__query-docs', '{}'), 100)
+  runtime.recordSessionEvent(session, assistantMessage('还在跑，稍后复查。'), 100)
+
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => CONFIG,
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+
+  await hook({ agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 2, '这一轮仍要审（覆盖没丢）')
+  const text = ctx.calls[1].request.messages[0].content[0].text
+  assert.ok(text.includes(REVIEW_NOTE_ANSWER), 'MCP 工具后的中途汇报应走回答口径')
+  assert.ok(!text.includes(REVIEW_NOTE_FINAL), '不得拿「此刻没有东西留到以后」去审中途汇报')
+})
+
+test('回归（P1-2）：明确在等用户输入的回合判为中途汇报（不请顾问）', async () => {
+  const ctx = makeCtx('NO_CONCERNS')
+  const runtime = createRuntime()
+  const session = { id: 's-ask-user', header: { delegationDepth: 0, isSeeded: false } }
+  const agent = makeAgent(session)
+
+  runtime.recordSessionEvent(session, userMessage('把方案定下来'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('ask_user_question', '{}'), 100)
+  runtime.recordSessionEvent(session, assistantMessage('我需要你确认用哪个方案。'), 100)
+
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => CONFIG,
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+
+  await hook({ agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 0, '停在等用户回答的回合不应请顾问')
+  assert.equal(runtime.statsOf('s-ask-user').finalReviewCalls, 0)
+})
+
+// --- 痛点 4：proactive 模式的早停兜底 ---
 test('proactive 早停兜底：回合没走到巡检步数就收尾时补一次审阅', async () => {
   const ctx = makeCtx('NO_CONCERNS')
   const runtime = createRuntime()

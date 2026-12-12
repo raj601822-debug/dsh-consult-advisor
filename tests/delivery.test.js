@@ -11,6 +11,7 @@ import {
   isExplicitArtifactMutation,
   isPendingReport,
   isReadOnlyShellCommand,
+  isWaitingForUserCall,
 } from '../src/delivery.js'
 
 test('工具语义分类：写类、只读类、挂起类各自归位，未知工具落到 unknown', () => {
@@ -141,8 +142,13 @@ test('交付判定：区分实质交付（final）、纯只读回答（answer）
   assert.equal(classifyTurnDelivery([], '结论如下'), 'final')
   // 有写类动作：交付。
   assert.equal(classifyTurnDelivery([{ name: 'write' }], '已完成改写'), 'final')
-  // 出现无法分类的工具：保守按交付处理（宁可多审，不漏审）。
-  assert.equal(classifyTurnDelivery([{ name: 'mcp__x__y' }], '还在跑，稍后复查'), 'final')
+  // 出现无法分类的工具（MCP）：**不再**默认按交付处理。
+  // 旧口径在这里判 'final'，于是「查了个 MCP → 汇报中途进展」被当成已交付，
+  // 收尾审阅按产物交付口径把「还在跑、稍后复查」当谎报并打回主模型。
+  // 现在判 'answer'：照样审，但换用回答口径（不关闸，也不按交付口径施压）。
+  assert.equal(classifyTurnDelivery([{ name: 'mcp__x__y' }], '还在跑，稍后复查'), 'answer')
+  // MCP 工具 + 声称改了产物 → 仍然按交付口径严审（谎报照审，覆盖没丢）。
+  assert.equal(classifyTurnDelivery([{ name: 'mcp__x__y' }], '已修改 src/a.js 并修复了该问题'), 'final')
   // 全是只读、没有挂起动作、且未声称改动产物：纯只读回答（换口径审，不关闸）。
   assert.equal(classifyTurnDelivery([{ name: 'read' }], '检查完毕，未发现问题'), 'answer')
   // 零写入却声称「已修改/已修复」：防谎报，升级回 final 严审。
@@ -166,6 +172,37 @@ test('交付判定：区分实质交付（final）、纯只读回答（answer）
     classifyTurnDelivery([{ name: 'write' }, { name: 'schedule_create' }], '改动已落盘，稍后复查'),
     'final',
   )
+})
+
+test('回归（P1-2）：MCP 工具后的中途汇报不再触发打回', () => {
+  // 这是本轮要修的缺陷：大多数 MCP 工具无法归类，旧口径把它们全当「交付」，
+  // 于是「查了个 MCP → 汇报中途进展」被按产物交付口径审，顾问把
+  // 「还在跑、稍后复查」当谎报 → 打回主模型。
+  //
+  // 修好之后：
+  //   - 中途汇报（MCP 工具 + 等待措辞）→ 'answer'：**照审**，但用回答口径；
+  //   - 明确在等用户输入 → 'interim'：结构事实，不再依赖措辞；
+  //   - 谎报（声称改了产物）→ 仍是 'final'：覆盖没丢。
+  assert.equal(classifyTurnDelivery([{ name: 'mcp__context7__query-docs' }], '还在跑，稍后复查'), 'answer')
+  assert.equal(classifyTurnDelivery([{ name: 'mcp__x__y' }], '查询完成，还在等后台，稍后复查'), 'answer')
+  // 明确在等用户回答 → 中途汇报（结构事实）。
+  assert.equal(classifyTurnDelivery([{ name: 'ask_user_question' }], '我需要你确认用哪个方案'), 'interim')
+  assert.equal(classifyTurnDelivery([{ name: 'request_user_input' }], '请确认后再继续'), 'interim')
+  // 等用户输入 + 同时写了文件 → 写类优先，仍按交付口径严审。
+  assert.equal(classifyTurnDelivery([{ name: 'write' }, { name: 'ask_user_question' }], '改完了，请确认'), 'final')
+  // 谎报仍被抓住：未知工具 + 声称改了产物 → 'final'。
+  assert.equal(classifyTurnDelivery([{ name: 'mcp__x__y' }], '已修改 src/a.js'), 'final')
+  // 纯只读回答不变。
+  assert.equal(classifyTurnDelivery([{ name: 'read' }], '检查完毕，未发现问题'), 'answer')
+})
+
+test('等待用户输入的工具识别', () => {
+  assert.equal(isWaitingForUserCall('ask_user_question'), true)
+  assert.equal(isWaitingForUserCall('request_user_input'), true)
+  assert.equal(isWaitingForUserCall('ASK_USER_QUESTION'), true)
+  assert.equal(isWaitingForUserCall('read'), false)
+  assert.equal(isWaitingForUserCall(''), false)
+  assert.equal(isWaitingForUserCall(undefined), false)
 })
 
 test('产物变更声明识别（防零写入谎报）', () => {

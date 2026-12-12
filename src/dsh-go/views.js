@@ -174,7 +174,11 @@ export function advisorCardView(_args, value) {
       children.push({ type: 'text', text: '顾问输出在上限处被截断。', tone: 'muted' })
     }
   } else {
-    children.push({ type: 'text', text: meta.hint, tone: 'muted' })
+    // 失败：先给用户一句「这一轮没给出意见」，再给机器可读的原因。
+    const failureText = typeof value?.failureText === 'string' && value.failureText !== ''
+      ? value.failureText
+      : meta.hint
+    children.push({ type: 'text', text: failureText, tone: meta.tone === 'bad' ? 'bad' : 'muted' })
     const reason = typeof value?.reason === 'string' ? value.reason : ''
     const code = typeof value?.code === 'string' ? value.code : ''
     if (reason.length > 0 || code.length > 0) {
@@ -182,6 +186,9 @@ export function advisorCardView(_args, value) {
         ? `${reason} (${code})`
         : (reason || code)
       children.push({ type: 'text', text: `原因：${detail}`, tone: 'muted' })
+    }
+    if (typeof value?.fallbackRoute === 'string' && value.fallbackRoute.length > 0) {
+      children.push({ type: 'text', text: `已降级到备用路由：${value.fallbackRoute}`, tone: 'warn' })
     }
     if (code === 'AUX_DISABLED') {
       children.push({

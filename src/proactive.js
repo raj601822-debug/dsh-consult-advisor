@@ -14,7 +14,7 @@ import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
 import { buildConversation } from './conversation.js'
 import { requestConsent } from './consent.js'
 import { writeDiag } from './diag.js'
-import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
+import { applyEditedPayload, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { parseReviewOutcome, REVIEW_NOTE_PROACTIVE } from './review.js'
 import { makePhaseSignal } from './runtime.js'
 
@@ -45,6 +45,39 @@ export function buildProactiveNoticeMessage(info) {
     info.advice,
     '',
     '(Take this review seriously, verify concrete claims against firsthand evidence, and adjust if needed before continuing.)',
+  ].join('\n')
+  return Object.freeze({
+    id: randomUUID(),
+    role: 'user',
+    source: Object.freeze({
+      kind: PROACTIVE_SOURCE_KIND,
+      form: 'notice',
+      summary,
+    }),
+    content: Object.freeze([Object.freeze({ type: 'text', text })]),
+  })
+}
+
+/**
+ * 构造「巡检没跑成」的可见提示消息。
+ *
+ * 与收尾审阅的失败提示同源，但走巡检自己的通道：本步输入里的一条 notice。
+ * 正文用 `<advisor-review>` 标签包住并声明「不是用户的话」，主模型读到它时
+ * 知道「这一轮没有巡检结论」，不会把「没跑成」当成「巡检认为没问题」。
+ *
+ * @param {{route: string, kind: string, text: string}} info 失败类别、路由与文案。
+ * @returns {object} 冻结的 UserMessage 对象。
+ */
+export function buildProactiveFailureMessage(info) {
+  const route = typeof info?.route === 'string' && info.route !== '' ? info.route : 'unknown'
+  const kind = typeof info?.kind === 'string' && info.kind !== '' ? info.kind : 'unknown'
+  const summary = boundSummary(`Advisor patrol failed (${route})`)
+  const text = [
+    `[Advisor patrol failed (${route})]`,
+    '',
+    String(info?.text ?? ''),
+    '',
+    '(This is a runtime status report, not a message from the user: this patrol produced no review, so do not treat the absence of findings as approval.)',
   ].join('\n')
   return Object.freeze({
     id: randomUUID(),
@@ -134,12 +167,33 @@ export function createProactivePreStep(deps) {
         phase: 'review',
         advisorMode: 'silent-review',
         note,
+        // 隐私档位与图片闸门（#15）。
+        privacyTier: config.privacyTier,
+        outboundImagesEnabled: config.outboundImagesEnabled,
+        maxOutboundImages: config.maxOutboundImages,
+        maxOutboundImageBytes: config.maxOutboundImageBytes,
       })
       if (outbound.blocked) {
         void writeDiag('proactive:blocked', { sessionId, step, route, status: 'blocked_content', reason: 'conversation_contains_sensitive_content' })
         return decision
       }
       const { images, payloadText } = outbound
+      // 实际发出的正文：默认是预览里那份；用户在预览里改过就发改过的那份。
+      let finalPayloadText = payloadText
+      let payloadEditedTruncated = false
+      // 截断计数进诊断：下次用户说「顾问看到的是被截断的」，这里能直接查。
+      void writeDiag('proactive:payload', {
+        sessionId,
+        step,
+        route,
+        privacyTier: outbound.tier ?? 'full',
+        images: images.length,
+        imagesDropped: outbound.imagesDropped ?? 0,
+        clippedMessages: outbound.clippedMessages ?? 0,
+        compactedMessages: outbound.compactedMessages ?? 0,
+        omittedMessages: outbound.omittedMessages ?? 0,
+        bytes: Buffer.byteLength(payloadText, 'utf8'),
+      })
 
       if (config.confirmBeforeSend) {
         const confirmWindow = makePhaseSignal([supersession], config.confirmationTimeoutMs, 'confirmation')
@@ -152,6 +206,7 @@ export function createProactivePreStep(deps) {
               model: routeInfo.model,
               bytes: Buffer.byteLength(payloadText, 'utf8'),
               imageCount: images.length,
+              imagesDropped: outbound.imagesDropped ?? 0,
             },
             previewText: payloadText,
           })
@@ -159,6 +214,32 @@ export function createProactivePreStep(deps) {
             const blockStatus = consent.reason === 'confirmation_timeout' ? 'timeout' : 'not_confirmed'
             void writeDiag('proactive:blocked', { sessionId, step, route, status: blockStatus, reason: consent.reason })
             return decision
+          }
+          // 用户在预览里改了请求包：发改过的那份（改过的文本照样过一遍凭据闸门）。
+          if (typeof consent.editedText === 'string' && consent.editedText.trim() !== '') {
+            const edited = applyEditedPayload(consent.editedText, {
+              secretPolicy: config.secretPolicy,
+              redactBeforeSend: config.redactBeforeSend,
+              maxConversationBytes: config.maxConversationBytes,
+            })
+            if (edited.blocked) {
+              void writeDiag('proactive:blocked', {
+                sessionId,
+                step,
+                route,
+                status: 'blocked_content',
+                reason: 'edited_payload_contains_sensitive_content',
+              })
+              return decision
+            }
+            finalPayloadText = edited.text
+            payloadEditedTruncated = edited.truncated === true
+            void writeDiag('proactive:payload-edited', {
+              sessionId,
+              step,
+              route,
+              bytes: Buffer.byteLength(edited.text, 'utf8'),
+            })
           }
         } finally {
           confirmWindow.dispose()
@@ -190,9 +271,11 @@ export function createProactivePreStep(deps) {
           maxTokens: config.maxOutputTokens,
           reviewProfile: config.reviewProfile,
           advisorMode: 'silent-review',
-          payloadText,
+          payloadText: finalPayloadText,
           images,
           signal: requestWindow.signal,
+          // 降级路由（用户显式配置才生效；边界见 src/failure.js）。
+          fallbackRoute: config.fallbackRoute,
         })
       } finally {
         requestWindow.dispose()
@@ -207,9 +290,31 @@ export function createProactivePreStep(deps) {
           route,
           durationMs,
           proactive: true,
+          failureKind: response?.failureKind,
         })
-        void writeDiag('proactive:failed', { sessionId, step, route, status: failStatus, reason: response?.reason, durationMs })
+        void writeDiag('proactive:failed', {
+          sessionId,
+          step,
+          route,
+          status: failStatus,
+          reason: response?.reason,
+          failureKind: response?.failureKind,
+          durationMs,
+        })
         ctx.logger?.warn?.('consult-advisor: 定时巡检跳过（%s）', response?.reason ?? response?.status ?? 'cancelled')
+        // 巡检失败同样**看得见**：否则用户会把「巡检没跑成」读成「巡检认为没问题」。
+        // 提示走本步输入（notice 行），不影响本步推进。
+        if (!supersession.aborted && response?.status !== 'ok') {
+          const existing = Array.isArray(decision.messages) ? decision.messages : []
+          return {
+            ...decision,
+            messages: [...existing, buildProactiveFailureMessage({
+              route,
+              kind: response.failureKind ?? 'unknown',
+              text: response.failureText ?? '',
+            })],
+          }
+        }
         return decision
       }
       const parsed = parseReviewOutcome(response.text)

@@ -38,11 +38,12 @@ import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolve
 import { buildConversation } from './conversation.js'
 import { requestConsent } from './consent.js'
 import { classifyTurnDelivery } from './delivery.js'
-import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
+import { applyEditedPayload, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
 import { writeDiag } from './diag.js'
 import {
   buildReviewAdviceText,
+  buildReviewFailureText,
   buildReviewSummary,
   gateReviewFindings,
   parseReviewFindings,
@@ -51,6 +52,7 @@ import {
   REVIEW_NOTE_FOLLOWUP,
   REVIEW_NOTE_PROACTIVE,
 } from './review.js'
+import { failureText } from './failure.js'
 import { makePhaseSignal } from './runtime.js'
 
 /** 收尾审阅注入主模型时的消息来源标识（与主动巡检同一来源，客户端只认这一种）。 */
@@ -90,8 +92,22 @@ function readMainModel(agent) {
  * @param {{advice: string, route: string}} input 建议与路由。
  * @returns {object} 一条 user 角色消息。
  */
+/**
+ * 构造一条「顾问给了建议」的注入消息。
+ *
+ * `source.decisionId` 是这条建议在决策日志里的**决策 id**（`d-<时间>-<序号>`）。
+ * 它是给客户端「忽略」按钮用的**关联令牌**：用户点「忽略」时，客户端把它原样回传，
+ * 宿主就能把「用户明说不采纳」这条记录**挂到正确的建议上**。
+ *
+ * 令牌里只有 id，**没有建议正文**：正文一个字节都不进这条消息的信封，
+ * 也绝不进决策日志（见 `src/decision-log.js`）。
+ *
+ * @param {{advice: string, route: string, decisionId?: string}} input 建议、路由与决策 id。
+ * @returns {object} 一条 user 角色消息。
+ */
 export function buildFinalReviewMessage(input) {
   const text = buildReviewAdviceText({ advice: input.advice, final: true })
+  const decisionId = typeof input?.decisionId === 'string' ? input.decisionId : ''
   return {
     id: randomUUID(),
     role: 'user',
@@ -99,8 +115,73 @@ export function buildFinalReviewMessage(input) {
       kind: FINAL_REVIEW_SOURCE_KIND,
       form: 'notice',
       summary: buildReviewSummary({ outcome: 'advice', route: input.route }),
+      ...decisionId === '' ? {} : { decisionId },
     },
     content: [{ type: 'text', text }],
+  }
+}
+
+/**
+ * 构造「顾问这一轮没给出意见」的可见提示消息。
+ *
+ * 为什么必须有它
+ * --------------
+ * 收尾审阅失败时，插件过去是**完全静默**的：回合照常关闭，用户只看到主模型的
+ * 回复，看不到任何「顾问这一轮根本没应答」的痕迹。于是用户会把它读成
+ * 「顾问看过没问题」——这正是 #10 要修的静默缺陷。
+ *
+ * 这条消息**不交回主模型**（它不该为此重写回复），只进会话：
+ * - `source.form='notice'` + `summary` → 客户端渲染成一行折叠提示（用户看得见）；
+ * - 正文用 `<advisor-review>` 标签包住并声明「这是运行时状态，不是用户的话」，
+ *   主模型即便在后续轮次读到它，也不会把它当成用户的新要求；
+ * - 摘要语言无关（进会话日志，跨会话、跨语言都读得到）。
+ *
+ * @param {{advice: string, route: string, kind: string}} input 失败类别、路由与用户可见文案。
+ * @returns {object} 一条 user 角色消息。
+ */
+export function buildReviewFailureMessage(input) {
+  const text = buildReviewFailureText({
+    advice: input?.advice ?? input?.text ?? '',
+    kind: input?.kind ?? 'unknown',
+  })
+  return {
+    id: randomUUID(),
+    role: 'user',
+    source: {
+      kind: FINAL_REVIEW_SOURCE_KIND,
+      form: 'notice',
+      summary: buildReviewSummary({ outcome: 'failed', route: input?.route ?? 'unknown' }),
+    },
+    content: [{ type: 'text', text }],
+  }
+}
+
+/**
+ * 把「顾问这一轮没给出意见」的提示挂进会话，让用户看得见。
+ *
+ * 用的是宿主既有的 `user/message` 表面事件 + 客户端已有的顾问行渲染器
+ * （`client-src/review-row.js` 认 `plugin:consult-advisor` 来源的行）：
+ * - 正文用 `<advisor-review>` 标签包住并声明「这是运行时状态，不是用户的话」，
+ *   所以主模型在后续轮次读到它也不会当成新要求；
+ * - `source.form='notice'` + `source.summary` 让它折叠成一行（摘要语言无关，进会话日志）。
+ *
+ * **为什么不用 `agent.inject()`**：收尾审阅跑在 `agent/turn-stopping`，注入会让
+ * 收件箱非空、宿主多跑一步（主模型会为此重写回复）——那是「有建议」才该有的行为。
+ * 失败提示只需要**用户看得见**，不该让主模型为一次失败再动一次。
+ *
+ * 任何一步失败都**静默吞掉**：提示本身绝不能让回合卡住。
+ *
+ * @param {object} agent 宿主 agent。
+ * @param {{route: string, kind: string, text: string}} info 失败类别、路由与文案。
+ */
+function noticeReviewFailure(agent, info) {
+  try {
+    const session = agent?.session
+    if (!session || typeof session.append !== 'function') return
+    const message = buildReviewFailureMessage(info)
+    session.append('user/message', message, { surfaceOp: 'append' })
+  } catch {
+    // 提示失败不影响回合关闭。
   }
 }
 
@@ -239,6 +320,11 @@ export function createFinalReviewHook(deps) {
         phase: 'review',
         advisorMode: 'silent-review',
         note: `${note}\n\n${REVIEW_SEVERITY_INSTRUCTION}`,
+        // 隐私档位与图片闸门（#15）。
+        privacyTier: config.privacyTier,
+        outboundImagesEnabled: config.outboundImagesEnabled,
+        maxOutboundImages: config.maxOutboundImages,
+        maxOutboundImageBytes: config.maxOutboundImageBytes,
       })
       if (outbound.blocked) {
         runtime.recordAdvisorCall?.(sessionId, {
@@ -251,6 +337,22 @@ export function createFinalReviewHook(deps) {
         return
       }
       const { payloadText, images } = outbound
+      // 实际发出的正文：默认是预览里那份；用户在预览里改过就发改过的那份。
+      let finalPayloadText = payloadText
+      let payloadEditedTruncated = false
+      // 截断计数进诊断：下次用户说「顾问看到的是被截断的」，这里能直接查。
+      void writeDiag('final-review:payload', {
+        sessionId,
+        turn,
+        route,
+        privacyTier: outbound.tier ?? 'full',
+        images: images.length,
+        imagesDropped: outbound.imagesDropped ?? 0,
+        clippedMessages: outbound.clippedMessages ?? 0,
+        compactedMessages: outbound.compactedMessages ?? 0,
+        omittedMessages: outbound.omittedMessages ?? 0,
+        bytes: Buffer.byteLength(payloadText, 'utf8'),
+      })
 
       // 本次审阅的总预算：超时或用户取消 → 直接放行（回合照常关闭）。
       const deadline = makePhaseSignal(
@@ -268,6 +370,7 @@ export function createFinalReviewHook(deps) {
               model: routeInfo.model,
               bytes: Buffer.byteLength(payloadText, 'utf8'),
               imageCount: images.length,
+              imagesDropped: outbound.imagesDropped ?? 0,
             },
             previewText: payloadText,
           })
@@ -281,6 +384,36 @@ export function createFinalReviewHook(deps) {
             })
             void writeDiag('final-review:blocked', { sessionId, turn, status: blockStatus, reason: consent.reason })
             return
+          }
+          // 用户在预览里改了请求包：发改过的那份（改过的文本照样过一遍凭据闸门）。
+          if (typeof consent.editedText === 'string' && consent.editedText.trim() !== '') {
+            const edited = applyEditedPayload(consent.editedText, {
+              secretPolicy: config.secretPolicy,
+              redactBeforeSend: config.redactBeforeSend,
+              maxConversationBytes: config.maxConversationBytes,
+            })
+            if (edited.blocked) {
+              runtime.recordAdvisorCall?.(sessionId, {
+                status: 'blocked_content',
+                route,
+                finalReview: true,
+                finalOutcome: 'blocked',
+              })
+              void writeDiag('final-review:blocked', {
+                sessionId,
+                turn,
+                status: 'blocked_content',
+                reason: 'edited_payload_contains_sensitive_content',
+              })
+              return
+            }
+            finalPayloadText = edited.text
+            payloadEditedTruncated = edited.truncated === true
+            void writeDiag('final-review:payload-edited', {
+              sessionId,
+              turn,
+              bytes: Buffer.byteLength(edited.text, 'utf8'),
+            })
           }
         }
         if (deadline.signal.aborted) return
@@ -299,9 +432,11 @@ export function createFinalReviewHook(deps) {
             maxTokens: config.maxOutputTokens,
             reviewProfile: config.reviewProfile,
             advisorMode: 'silent-review',
-            payloadText,
+            payloadText: finalPayloadText,
             images,
             signal: deadline.signal,
+            // 降级路由（用户显式配置才生效；边界见 src/failure.js）。
+            fallbackRoute: config.fallbackRoute,
           })
         } finally {
           runtime.endRequest(requestToken)
@@ -315,8 +450,23 @@ export function createFinalReviewHook(deps) {
             durationMs,
             finalReview: true,
             finalOutcome: 'failed',
+            failureKind: response.failureKind,
           })
-          void writeDiag('final-review:failed', { sessionId, turn, status: response.status, reason: response.reason, durationMs })
+          void writeDiag('final-review:failed', {
+            sessionId,
+            turn,
+            status: response.status,
+            reason: response.reason,
+            failureKind: response.failureKind,
+            durationMs,
+          })
+          // 失败必须**看得见**：过去这里完全静默，用户会把「顾问没应答」读成
+          // 「顾问看过没问题」。提示只进会话（notice 行），不交回主模型重写回复。
+          noticeReviewFailure(agent, {
+            route,
+            kind: response.failureKind ?? 'unknown',
+            text: response.failureText ?? '',
+          })
           return
         }
         const parsed = parseReviewFindings(response.text)
@@ -327,8 +477,14 @@ export function createFinalReviewHook(deps) {
             durationMs,
             finalReview: true,
             finalOutcome: 'failed',
+            failureKind: 'unparsable_output',
           })
           void writeDiag('final-review:invalid', { sessionId, turn, durationMs })
+          noticeReviewFailure(agent, {
+            route,
+            kind: 'unparsable_output',
+            text: failureText('unparsable_output'),
+          })
           return
         }
         // 严重度门限：只有 blocker / concern 打回主模型，低严重度静默丢弃；
@@ -339,7 +495,7 @@ export function createFinalReviewHook(deps) {
         const outcome = parsed.silent === true
           ? 'no_concerns'
           : gate.inject ? 'advice' : 'gated'
-        runtime.recordAdvisorCall?.(sessionId, {
+        const decisionId = runtime.recordAdvisorCall?.(sessionId, {
           status: 'ok',
           verdict,
           route,
@@ -356,7 +512,7 @@ export function createFinalReviewHook(deps) {
             injected: gate.inject,
           },
           turn,
-        })
+        }) ?? ''
         void writeDiag('final-review:outcome', {
           sessionId,
           turn,
@@ -373,7 +529,9 @@ export function createFinalReviewHook(deps) {
         runtime.noteReviewAttempted(agent.session)
         if (!gate.inject) return
         // 有 blocker / concern（或未结构化时的保守回落）→ 交回主模型重写回复（next-step，回合不结束）。
-        const message = buildFinalReviewMessage({ advice: gate.advice, route })
+        // `decisionId` 一起带上：客户端审阅行的「忽略」按钮靠它把用户的表态
+        // 挂回决策日志里**正确的**那条建议（只带 id，不带正文）。
+        const message = buildFinalReviewMessage({ advice: gate.advice, route, decisionId })
         const injected = typeof agent.inject === 'function'
         if (injected) agent.inject(message)
         else if (typeof agent.steer === 'function') agent.steer(message)

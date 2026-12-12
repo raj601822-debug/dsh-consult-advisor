@@ -410,8 +410,41 @@ test('报告：输出严重度分布、gate 路径分布与「因低严重度被
   }
 })
 
-test('报告：未传 --log 时默认读取 DSH_HOME 下的 decisions.jsonl', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'advisor-report-default-home-'))
+test('报告：用户显式忽略算作未采纳，冲突条数单独统计（推断结论不丢）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'advisor-report-ignore-'))
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const log = createDecisionLog({ path: file, now: () => 1 })
+    // d-1：用户点了忽略（用户明说没采纳），但推断也说主模型写了东西 → 矛盾。
+    log.append({ kind: 'decision', id: 'd-1', channel: 'finalReview', status: 'ok', outcome: 'advice' })
+    log.append({ kind: 'response', id: 'd-1', response: 'write' })
+    log.append({ kind: 'ignore', id: 'i-1', decisionId: 'd-1', sessionId: 's1', response: 'none' })
+    // d-2：用户点了忽略，但推断也说主模型改写了回复（矛盾）。
+    log.append({ kind: 'decision', id: 'd-2', channel: 'finalReview', status: 'ok', outcome: 'advice' })
+    log.append({ kind: 'response', id: 'd-2', response: 'rewrite' })
+    log.append({ kind: 'ignore', id: 'i-2', decisionId: 'd-2', sessionId: 's1', response: 'none' })
+    // d-3：正常采纳（不受影响）。
+    log.append({ kind: 'decision', id: 'd-3', channel: 'finalReview', status: 'ok', outcome: 'advice' })
+    log.append({ kind: 'response', id: 'd-3', response: 'rewrite' })
+
+    const stdout = execFileSync(process.execPath, [REPORT_SCRIPT, '--log', file, '--json'], { encoding: 'utf8' })
+    const data = JSON.parse(stdout)
+    assert.equal(data.adoption.total, 3)
+    assert.equal(data.adoption.userIgnored, 2, '两条被用户显式忽略')
+    assert.equal(data.adoption.adopted, 1, '只有没被忽略的那条算采纳')
+    assert.equal(data.adoption.ignoredButInferredAdopted, 2, 'd-1 与 d-2 都是矛盾条数')
+    assert.equal(data.adoption.breakdown.none, 2)
+    assert.equal(data.adoption.breakdown.rewrite, 1)
+    assert.equal(data.adoption.rate, 1 / 3)
+    const markdown = execFileSync(process.execPath, [REPORT_SCRIPT, '--log', file], { encoding: 'utf8' })
+    assert.ok(markdown.includes('用户显式忽略 | 2'))
+    assert.ok(markdown.includes('忽略与推断冲突 | 2'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('报告：未传 --log 时默认读取 DSH_HOME 下的 decisions.jsonl', () => {  const dir = mkdtempSync(join(tmpdir(), 'advisor-report-default-home-'))
   try {
     const file = join(dir, 'consult-advisor', 'decisions.jsonl')
     const log = createDecisionLog({ path: file, now: () => 1 })

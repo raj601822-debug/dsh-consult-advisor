@@ -120,6 +120,7 @@ export function createInsights(deps) {
    *   tokens?: number,
    *   advice?: string,
    *   severity?: object,
+   *   failureKind?: string,
    *   turn?: number,
    * }} entry 本次介入的元数据。
    * @returns {string} 决策 id（未写盘时也返回，便于上层关联）。
@@ -154,6 +155,8 @@ export function createInsights(deps) {
       adviceChars: typeof entry?.advice === 'string' ? entry.advice.length : 0,
       // 严重度门限的元数据：只有计数与固定枚举（decision-log 侧再白名单化一次）。
       ...entry?.severity === undefined ? {} : { severity: entry.severity },
+      // 失败类别：固定枚举之一（见 src/failure.js），不含上游原文。
+      ...entry?.failureKind === undefined ? {} : { failureKind: entry.failureKind },
       ...entry?.turn === undefined ? {} : { turn: entry.turn },
       day: dayKey(ts),
     })
@@ -167,6 +170,68 @@ export function createInsights(deps) {
       })
     }
     return id
+  }
+
+  /**
+   * 记录一次**降级路由切换**（主路由失败 → 换用户配置的备用路由再试一次）。
+   *
+   * 这是独立于 `decision` 的第三种记录类型：它记的不是一次顾问调用，而是
+   * 「这次是靠备用路由才拿到意见的」这个事实。字段只有路由名与失败类别，
+   * **不含任何正文**。
+   *
+   * @param {{sessionId?: string, channel?: string, from: string, to: string, reason: string, status?: string}} entry 切换信息。
+   * @returns {string} 记录 id。
+   */
+  const recordFallback = entry => {
+    const config = readConfig() ?? {}
+    const id = nextId()
+    if (config.decisionLogEnabled === false) return id
+    decisionLog.writer().append({
+      kind: 'fallback',
+      id,
+      sessionId: typeof entry?.sessionId === 'string' ? entry.sessionId : '',
+      channel: typeof entry?.channel === 'string' ? entry.channel : CHANNEL.TOOL,
+      from: typeof entry?.from === 'string' ? entry.from : '',
+      to: typeof entry?.to === 'string' ? entry.to : '',
+      reason: typeof entry?.reason === 'string' ? entry.reason : '',
+      ...entry?.status === undefined ? {} : { status: entry.status },
+      day: dayKey(now()),
+    })
+    return id
+  }
+
+  /**
+   * 记录一次**用户主动忽略**某条顾问建议。
+   *
+   * 语义与 `src/adoption.js` 的采纳结论对齐：用户点「忽略」= 这条建议**没有采纳**，
+   * 也就是采纳推断里的 `none` 结局（`RESPONSE.NONE`）——只不过来源不同：
+   * 推断是「没观察到采纳信号」，用户明说是「我不采纳」。后者是更强的事实。
+   *
+   * 因此这里写一条**独立**的 `kind:'ignore'` 记录，而不是改写推断写出的 `response`：
+   * 决策日志是**只追加**的，`response` 记录由采纳推断独占写入，用户动作另起一种
+   * 记录类型，两者互不覆盖，事后可分别统计（见 `scripts/report.mjs`）。
+   *
+   * 只写元数据：决策 id、会话 id、路由、日期。**建议正文一个字节都不进盘**。
+   *
+   * @param {{sessionId?: string, decisionId?: string, route?: string}} entry 忽略信息。
+   * @returns {{id: string, recorded: boolean}} 记录 id 与是否真的落盘。
+   */
+  const recordIgnore = entry => {
+    const config = readConfig() ?? {}
+    const id = nextId()
+    const decisionId = typeof entry?.decisionId === 'string' ? entry.decisionId : ''
+    if (config.decisionLogEnabled === false) return { id, recorded: false }
+    decisionLog.writer().append({
+      kind: 'ignore',
+      id,
+      decisionId,
+      sessionId: typeof entry?.sessionId === 'string' ? entry.sessionId : '',
+      // 与采纳结论同一套词汇：用户明说没采纳 = none。
+      response: RESPONSE.NONE,
+      ...entry?.route === undefined ? {} : { route: entry.route },
+      day: dayKey(now()),
+    })
+    return { id, recorded: true }
   }
 
   /**
@@ -225,6 +290,8 @@ export function createInsights(deps) {
 
   return {
     record,
+    recordFallback,
+    recordIgnore,
     noteResponse,
     observeEvent,
     settleTurn,

@@ -20,18 +20,23 @@ import { parseAdvisorOutput } from './advisor-protocol.js'
 import { PHASES, isNativeTopLevel, isPilotPreset, isSameModel, resolvePresetId } from './config.js'
 import { CONFIRM_LABEL, payloadHash, requestConsent } from './consent.js'
 import { writeDiag } from './diag.js'
-import { prepareAdvisorOutbound, readSessionSnapshot, renderConversation } from './outbound.js'
+import { applyEditedPayload, prepareAdvisorOutbound, readSessionSnapshot, renderConversation } from './outbound.js'
 import { REVIEW_PROFILES } from './policy.js'
 import { scanHighConfidenceSecrets } from './redaction.js'
 import { buildRefinementPrompt, readConfidence, shouldRefine } from './refinement.js'
 import { buildResult, OUTPUT_SCHEMA, renderResult } from './result.js'
 import { makePhaseSignal } from './runtime.js'
 
+// focus 追加在转录之后，独立限长，避免挤占 maxConversationBytes 或改变转录前缀。
+const MAX_FOCUS_CODE_POINTS = 2048
+const FOCUS_LIMIT_HINT = `Limit: ${MAX_FOCUS_CODE_POINTS} Unicode code points after trimming. Longer requests are not sent; shorten focus and retry.`
+
 /** 工具描述（模型可见；同时兼顾不转发系统提示词的桥接主模型）。 */
 const DESCRIPTION = [
   'Ask the user-configured advisor model (a second model) to review this conversation or help break through a hard problem.',
   'Use it when stuck, facing a tricky decision or conflicting evidence, confirming a high-stakes plan/structure, or double-checking complex deliverables (coding, writing, slides, learning, or any task).',
   'Pass a concise `focus` question when asking for help.',
+  FOCUS_LIMIT_HINT,
   'The advisor sees the conversation including tool results; it has no tools and cannot act.',
   'Its answer is guidance you must verify yourself; you still do all the work and deliver the result.',
 ].join(' ')
@@ -48,7 +53,7 @@ const PARAMETERS = {
     },
     focus: {
       type: 'string',
-      description: 'Optional: what you want the advisor to look at. Keep it short; it is added to the conversation as a note.',
+      description: `Optional: what you want the advisor to look at. Added as a note. ${FOCUS_LIMIT_HINT}`,
     },
     profile: {
       type: 'string',
@@ -142,7 +147,7 @@ export function createTool(
       const route = `${sessionRoute.provider}/${sessionRoute.model}`
 
       const phase = typeof args?.phase === 'string' && PHASES.includes(args.phase) ? args.phase : 'plan'
-      const focusText = typeof args?.focus === 'string' ? args.focus.trim().slice(0, 500) : ''
+      const focusText = typeof args?.focus === 'string' ? args.focus.trim() : ''
       const reviewProfile = args?.profile === 'security' || (args?.profile === undefined && config.reviewProfile === 'security')
         ? 'security'
         : 'general'
@@ -174,6 +179,15 @@ export function createTool(
       }
       if (isSameModel(exec.modelSelection, sessionRoute)) {
         return buildResult('not_applicable', { reason: 'same_model_as_main', route })
+      }
+      // 先用 UTF-16 长度排除必超限的大输入，仅对边界区间展开计数。
+      if (focusText.length > MAX_FOCUS_CODE_POINTS * 2
+        || (focusText.length > MAX_FOCUS_CODE_POINTS && [...focusText].length > MAX_FOCUS_CODE_POINTS)) {
+        return buildResult('not_applicable', {
+          reason: 'focus_too_long',
+          failureText: `focus 超过 ${MAX_FOCUS_CODE_POINTS} 个 Unicode 码点，未发送给顾问，本轮没有给出意见。请压缩问题后重发。`,
+          route,
+        })
       }
       if (config.secretPolicy === 'block' && focusText.length > 0 && scanHighConfidenceSecrets(focusText).length > 0) {
         return buildResult('blocked_content', { reason: 'focus_contains_sensitive_content', route })
@@ -238,6 +252,11 @@ export function createTool(
           phase,
           advisorMode,
           focusText,
+          // 隐私档位与图片闸门（#15）。
+          privacyTier: config.privacyTier,
+          outboundImagesEnabled: config.outboundImagesEnabled,
+          maxOutboundImages: config.maxOutboundImages,
+          maxOutboundImageBytes: config.maxOutboundImageBytes,
         })
 
         const outbound = prepareOutbound(conversation.messages)
@@ -245,6 +264,10 @@ export function createTool(
           return buildResult('blocked_content', { reason: 'conversation_contains_sensitive_content', route })
         }
         const { trim, images, payloadText } = outbound
+        // 实际发出的正文：默认就是预览里那份；用户在预览里改过就发改过的那份。
+        let finalPayloadText = payloadText
+        let payloadEdited = false
+        let payloadEditedTruncated = false
 
         void writeDiag('payload', {
           phase,
@@ -256,6 +279,11 @@ export function createTool(
           bytes: Buffer.byteLength(payloadText, 'utf8'),
           toolResults: conversation.toolResultCount,
           refinements,
+          privacyTier: outbound.tier ?? 'full',
+          imagesDropped: outbound.imagesDropped ?? 0,
+          clippedMessages: outbound.clippedMessages ?? 0,
+          compactedMessages: outbound.compactedMessages ?? 0,
+          omittedMessages: outbound.omittedMessages ?? 0,
         })
 
         const hashOf = (text, imgs) => (
@@ -279,6 +307,7 @@ export function createTool(
                 model: sessionRoute.model,
                 bytes: Buffer.byteLength(payloadText, 'utf8'),
                 imageCount: images.length,
+              imagesDropped: outbound.imagesDropped ?? 0,
               },
               previewText: payloadText,
             })
@@ -290,6 +319,25 @@ export function createTool(
               ? 'timeout'
               : consent.reason === 'cancelled' ? 'cancelled' : 'not_confirmed'
             return buildResult(status, { reason: consent.reason, route })
+          }
+          // 用户在预览里改了请求包：发改过的那份（改过的文本照样过一遍凭据闸门）。
+          if (typeof consent.editedText === 'string' && consent.editedText.trim() !== '') {
+            const edited = applyEditedPayload(consent.editedText, {
+              secretPolicy: config.secretPolicy,
+              redactBeforeSend: config.redactBeforeSend,
+              maxConversationBytes: config.maxConversationBytes,
+            })
+            if (edited.blocked) {
+              return buildResult('blocked_content', { reason: 'edited_payload_contains_sensitive_content', route })
+            }
+            finalPayloadText = edited.text
+            payloadEditedTruncated = edited.truncated === true
+            payloadEdited = true
+            void writeDiag('payload-edited', {
+              phase,
+              bytes: Buffer.byteLength(edited.text, 'utf8'),
+              truncated: edited.truncated === true,
+            })
           }
           // 复核：确认之后会话必须还是同一份字节与图片。
           let again
@@ -328,9 +376,11 @@ export function createTool(
             maxTokens: config.maxOutputTokens,
             reviewProfile,
             advisorMode,
-            payloadText,
+            payloadText: finalPayloadText,
             images,
             signal: requestWindow.signal,
+            // 降级路由（用户显式配置才生效；边界见 src/fallback.js）。
+            fallbackRoute: config.fallbackRoute,
           })
           superseded = supersession.aborted
           if (!superseded && requestWindow.signal.aborted) response = { status: 'timeout', reason: 'request_timeout' }
@@ -340,6 +390,26 @@ export function createTool(
         }
 
         const durationMs = Date.now() - startedAt
+        // 走了备用路由：这次调用实际由另一条路由服务，日志与结果都标出来。
+        const effectiveRoute = response.fallbackUsed === undefined
+          ? route
+          : `${response.fallbackUsed.provider}/${response.fallbackUsed.model}`
+        if (response.fallbackUsed !== undefined) {
+          runtime.recordAdvisorFallback?.({
+            sessionId,
+            channel: 'tool',
+            from: route,
+            to: effectiveRoute,
+            reason: response.failureKind ?? 'unknown',
+          })
+          void writeDiag('route_fallback', {
+            sessionId,
+            from: route,
+            to: effectiveRoute,
+            reason: response.failureKind ?? 'unknown',
+          })
+        }
+
         if (response.status !== 'ok') {
           const rawCode = response.code ?? response.failure?.code
           const code = typeof rawCode === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(rawCode) ? rawCode : undefined
@@ -348,6 +418,7 @@ export function createTool(
             route,
             durationMs,
             proactive: false,
+            failureKind: response.failureKind,
           })
           void writeDiag('route_failure', {
             sessionId,
@@ -355,12 +426,18 @@ export function createTool(
             status: response.status,
             reason: response.reason,
             code,
+            failureKind: response.failureKind,
             httpStatus: Number.isInteger(response.failure?.status) ? response.failure.status : undefined,
             ...response.observation === undefined ? {} : { observation: response.observation },
           })
           return buildResult(response.status, {
             reason: response.reason,
             ...code === undefined ? {} : { code },
+            ...response.failureKind === undefined ? {} : { failureKind: response.failureKind },
+            ...response.failureText === undefined ? {} : { failureText: response.failureText },
+            ...response.fallbackTried === undefined
+              ? {}
+              : { fallbackRoute: `${response.fallbackTried.provider}/${response.fallbackTried.model}` },
             route,
             durationMs,
           })
@@ -414,7 +491,7 @@ export function createTool(
         runtime.recordAdvisorCall?.(sessionId, {
           status: 'ok',
           verdict: parsed.verdict,
-          route,
+          route: effectiveRoute,
           durationMs,
           usage: sanitizedUsage,
           proactive: false,
@@ -422,7 +499,8 @@ export function createTool(
           advice: parsed.text,
         })
         void writeDiag('usage', {
-          route,
+          route: effectiveRoute,
+          ...response.fallbackUsed === undefined ? {} : { fallbackFrom: route },
           phase,
           profile: reviewProfile,
           contextMode,
@@ -435,9 +513,10 @@ export function createTool(
           verdict: parsed.verdict,
           advice: parsed.text,
           truncated: parsed.truncated || response.truncated === true,
+          payloadTruncated: payloadEditedTruncated,
           ...confidence === undefined ? {} : { confidence },
           ...refinement === undefined ? {} : { refinement },
-          route,
+          route: effectiveRoute,
           durationMs,
           ...sanitizedUsage === undefined ? {} : { usage: sanitizedUsage },
         })

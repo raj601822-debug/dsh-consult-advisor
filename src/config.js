@@ -46,6 +46,17 @@ export const DEFAULTS = Object.freeze({
   secretPolicy: 'mask',
   // 上下文构造模式：'full' 完整转发（对齐 MiniMax）；'compact' 压缩早期只读输出以省 token。
   contextMode: 'full',
+  // 隐私档位（外发内容的多寡）：
+  //   'full'    完整转发本轮对话（含工具结果、工具参数、运行时通知）——对齐 MiniMax；
+  //   'summary' 只转发**用户与助手的文字轮次**：工具结果、工具参数、运行时通知
+  //             一律不出本机，尽量少把内容送出。
+  privacyTier: 'full',
+  // 图片外发总闸门：关掉就**完全不外发图片**（正文里的 [image] 占位仍在）。
+  outboundImagesEnabled: true,
+  // 一次外发最多带几张图片（0 = 不限）。
+  maxOutboundImages: 4,
+  // 单张图片的编码字节上限（超过的图片直接不带）。
+  maxOutboundImageBytes: 1048576,
   // 默认审阅侧重点：'general' 通用三段复核；'security' 追加安全审计清单。
   reviewProfile: 'general',
   // 单轮最多允许的咨询次数（默认 4 次，足以覆盖同一任务内"动手前/卡住/换方向/收尾"）。
@@ -67,6 +78,11 @@ export const DEFAULTS = Object.freeze({
   //   'cli' 按调用传 agyTransport:'cli'，结构性去掉 ACP→CLI 自动换路
   // single-dispatch 契约下 antigravity 必须填 'cli'，否则整轮零确认零派发。
   routeTransport: '',
+  // 降级路由（`provider/model`）：主路由遇到限流 / 5xx / 路由不可用时，
+  // 换这条**用户显式配置**的路由再试一次；留空表示不降级，只报失败。
+  // 这是失败路径上的「换一条路由」，与 #9 的 `gates.fallback`（顾问未按格式输出
+  // → 保守打回）无关，两者不共用字段、不共用判定路径。
+  fallbackRoute: '',
   // 按调用传 agySandbox:true（agy --sandbox，终端受限）。纵深防御，默认关闭：
   // 契约靠 route-observer 的事后观测强制，不靠沙箱。
   routeSandbox: false,
@@ -162,6 +178,25 @@ function positiveInt(value, fallback) {
 }
 
 /**
+ * 归一化「正数上限」：与 `nonNegativeInt` 一样接受数字字符串，但 0 与负数非法。
+ *
+ * 之所以单独一个：图片体积上限是**正数**上限（0 不表示「不限」，而是非法值，
+ * 非法即回落默认），而张数上限允许 0 表示「不限」。两个字段的语义不同，
+ * 解析口径必须跟着语义走。
+ * @param {unknown} value 原始值。
+ * @param {number} fallback 默认值。
+ * @returns {number} 归一化后的上限。
+ */
+function positiveIntLoose(value, fallback) {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value
+  if (typeof value === 'string') {
+    const parsed = Number(value)
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
+  }
+  return fallback
+}
+
+/**
  * 归一化「可为 0 的上限」：0 是合法值（表示不限），负数与非法值退回默认值。
  * @param {unknown} value 原始值。
  * @param {number} fallback 默认值。
@@ -219,6 +254,11 @@ export function normalizeConfig(raw) {
   config.confirmBeforeSend = bool(read('confirmBeforeSend', DEFAULTS.confirmBeforeSend), DEFAULTS.confirmBeforeSend)
   config.redactBeforeSend = bool(read('redactBeforeSend', DEFAULTS.redactBeforeSend), DEFAULTS.redactBeforeSend)
   config.secretPolicy = read('secretPolicy', DEFAULTS.secretPolicy) === 'block' ? 'block' : 'mask'
+  // 隐私档位：写坏了就当 'full'（不因为配置坏了就悄悄少发内容——那会让人误判外发范围）。
+  config.privacyTier = read('privacyTier', DEFAULTS.privacyTier) === 'summary' ? 'summary' : 'full'
+  config.outboundImagesEnabled = bool(read('outboundImagesEnabled', DEFAULTS.outboundImagesEnabled), DEFAULTS.outboundImagesEnabled)
+  config.maxOutboundImages = nonNegativeInt(read('maxOutboundImages', DEFAULTS.maxOutboundImages), DEFAULTS.maxOutboundImages)
+  config.maxOutboundImageBytes = positiveIntLoose(read('maxOutboundImageBytes', DEFAULTS.maxOutboundImageBytes), DEFAULTS.maxOutboundImageBytes)
   const rawContextMode = read('contextMode', undefined)
   config.contextModeExplicit = rawContextMode === 'compact' || rawContextMode === 'full'
   config.contextMode = rawContextMode === 'compact' ? 'compact' : 'full'
@@ -226,6 +266,8 @@ export function normalizeConfig(raw) {
   config.routeContract = read('routeContract', DEFAULTS.routeContract) === 'allow-unverified' ? 'allow-unverified' : 'single-dispatch'
   config.routeTransport = read('routeTransport', DEFAULTS.routeTransport) === 'cli' ? 'cli' : ''
   config.routeSandbox = read('routeSandbox', DEFAULTS.routeSandbox) === true
+  // 降级路由：只接受 `provider/model` 这一种显式写法；写坏了就当没配（不降级）。
+  config.fallbackRoute = text(read('fallbackRoute', DEFAULTS.fallbackRoute))
 
   // pilotPreset 为空串表示不按 preset 筛选：没有 agent preset 的部署
   // （例如 SDK profile）里所有原生顶层会话都在范围内。

@@ -388,8 +388,17 @@ test('定时巡检（proactive）：隐藏工具、每 N 步自动注入 notice�
   onEvent(session, { type: 'step/end', data: {} })
   const onFail = await onPreStep({ agent, step: 7, signal: new AbortController().signal, modelSelection: mainSel }, async () => ({ kind: 'enter', messages: [] }))
   assert.equal(onFail.kind, 'enter')
-  assert.equal(onFail.messages.length, 0)
   assert.equal(advisorCalls, 2)
+  // 失败必须**看得见**：挂一条 notice 说明这轮巡检没跑成，
+  // 否则用户会把「巡检没应答」误读成「巡检认为没问题」。
+  assert.equal(onFail.messages.length, 1)
+  assert.equal(onFail.messages[0].role, 'user')
+  assert.equal(onFail.messages[0].source.kind, PROACTIVE_SOURCE_KIND)
+  assert.equal(onFail.messages[0].source.form, 'notice')
+  const failText = onFail.messages[0].content[0].text
+  assert.ok(failText.includes('Advisor patrol failed'), '应写明巡检失败')
+  assert.ok(failText.includes('本轮没有给出意见'), '应点明本轮没有给出意见')
+  assert.ok(failText.includes('do not treat the absence of findings as approval'), '应声明这不是「没问题」')
 
   // 下一步不会死循环立即重试
   const afterFail = await onPreStep({ agent, step: 8, signal: new AbortController().signal, modelSelection: mainSel }, async () => ({ kind: 'enter', messages: [] }))

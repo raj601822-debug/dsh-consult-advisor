@@ -6,7 +6,6 @@ var ADVISOR_REVIEW_CLOSING_TAG = '</advisor-review>'
 var ADVISOR_REVIEW_DEF_KIND = 'advisor-review'
 var ADVISOR_REVIEW_NODE_KIND = 'advisor-review'
 var ADVISOR_REVIEW_TAIL_ID = 'consult-advisor'
-
 function extractMessageText(content) {
   if (!Array.isArray(content)) return ''
   var out = ''
@@ -59,6 +58,23 @@ function parseReviewSummaryMeta(summary) {
   }
 }
 
+/**
+ * 取出这条建议的**决策 id**（关联令牌）。
+ *
+ * 令牌由宿主在注入审阅消息时写进 `source.decisionId`：它是决策日志里那条
+ * `decision` 记录的 id。客户端点「忽略」时把它原样回传，宿主就能把
+ * 「用户明说不采纳」挂到**正确的**那条建议上。
+ *
+ * 令牌里只有 id，**没有建议正文**。
+ * @param {unknown} source 消息的 source 对象。
+ * @returns {string} 决策 id；没有则是空串。
+ */
+function extractDecisionId(source) {
+  if (!source || typeof source !== 'object') return ''
+  var value = source.decisionId
+  return typeof value === 'string' ? value.trim() : ''
+}
+
 function firstLinePreview(text, maxChars) {
   var limit = typeof maxChars === 'number' && maxChars > 0 ? maxChars : 88
   if (typeof text !== 'string') return ''
@@ -104,6 +120,7 @@ function createAdvisorReviewDefinition() {
         outcome: meta.outcome,
         summary: typeof source.summary === 'string' ? source.summary : '',
         advice: extractAdviceBody(text),
+        decisionId: extractDecisionId(source),
       }
     },
     update: function (context) {
@@ -227,14 +244,71 @@ function createAdvisorReviewComponents(deps) {
   }
 
   function AdvisorReviewRow(props) {
-    var state = useState(false)
-    var open = state[0]
-    var setOpen = state[1]
+    var openState = useState(false)
+    var open = openState[0]
+    var setOpen = openState[1]
+    var noticeState = useState('')
+    var notice = noticeState[0]
+    var setNotice = noticeState[1]
     var lang = useLang()
     var data = props && props.node && props.node.data ? props.node.data : null
     if (!data) return null
     var bodyText = data.advice || data.summary || ''
     var preview = firstLinePreview(bodyText, 88)
+    // 「忽略」需要关联令牌（决策 id）；没有令牌就不显示这个按钮——
+    // 不能让用户点一个注定挂不上的动作。
+    var decisionId = typeof data.decisionId === 'string' ? data.decisionId : ''
+    var inputActions = props && props.inputActions ? props.inputActions : null
+    var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
+
+    /**
+     * 「忽略」：把「用户明说不采纳这条建议」写回决策日志。
+     *
+     * 请求只带决策 id（关联令牌）与元数据，**不带建议正文**。
+     */
+    function onIgnore() {
+      if (decisionId === '') return
+      setNotice('pending')
+      postReviewAction({
+        action: 'ignore',
+        decisionId: decisionId,
+        sessionId: sessionId,
+        route: data.route || '',
+      }).then(function (result) {
+        if (result && result.ok === true) {
+          setNotice(result.status === 'not_recorded' ? 'ignored_unlogged' : 'ignored')
+          return
+        }
+        setNotice('failed')
+      })
+    }
+
+    /**
+     * 「引用到输入框」：把这条建议的正文放进输入框（**不自动发送**）。
+     *
+     * 用的是宿主自己的 `inputActions.insertQuote`：它把文本作为一个原子引用块
+     * 插入输入框（Markdown 引用），用户可以接着写自己的话再发出去。
+     */
+    function onQuote() {
+      if (!inputActions || typeof inputActions.insertQuote !== 'function') {
+        setNotice('failed')
+        return
+      }
+      if (bodyText === '') {
+        setNotice('failed')
+        return
+      }
+      var inserted = inputActions.insertQuote(bodyText)
+      setNotice(inserted === true ? 'quoted' : 'failed')
+    }
+
+    var noticeText = notice === 'pending' ? lang.reviewActionPending
+      : notice === 'ignored' ? lang.reviewActionIgnored
+      : notice === 'ignored_unlogged' ? lang.reviewActionIgnoredUnlogged
+      : notice === 'quoted' ? lang.reviewActionQuoted
+      : notice === 'failed' ? lang.reviewActionFailed
+      : ''
+
     return h('div', {
       className: 'ca-reviewRow',
       'data-advisor-review-row': data.id || 'true',
@@ -256,7 +330,27 @@ function createAdvisorReviewComponents(deps) {
     open ? h('div', {
       className: 'ca-reviewBody',
       'data-advisor-review-body': 'true',
-    }, bodyText) : null)
+    }, bodyText) : null,
+    open && (decisionId !== '' || bodyText !== '') ? h('div', {
+      className: 'ca-reviewActions',
+      'data-advisor-review-actions': 'true',
+    },
+    bodyText !== '' ? h('button', {
+      type: 'button',
+      className: 'ca-reviewActionBtn',
+      'data-advisor-review-action': 'quote',
+      onClick: onQuote,
+    }, lang.reviewActionQuote) : null,
+    decisionId !== '' ? h('button', {
+      type: 'button',
+      className: 'ca-reviewActionBtn',
+      'data-advisor-review-action': 'ignore',
+      onClick: onIgnore,
+    }, lang.reviewActionIgnore) : null,
+    noticeText ? h('span', {
+      className: 'ca-reviewActionNotice',
+      'data-advisor-review-notice': notice,
+    }, noticeText) : null) : null)
   }
 
   function AdvisorRevisionTail(props) {

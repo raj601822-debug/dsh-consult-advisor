@@ -53,6 +53,13 @@ window.__ModuleLoader__.load({
         finalReviewOn: '已开启',
         finalReviewOff: '已关闭',
         reviewRowTitle: '顾问审阅建议',
+        reviewActionIgnore: '忽略',
+        reviewActionQuote: '引用到输入框',
+        reviewActionIgnored: '已忽略',
+        reviewActionIgnoredUnlogged: '已忽略（未写入决策日志）',
+        reviewActionQuoted: '已引用到输入框',
+        reviewActionPending: '处理中…',
+        reviewActionFailed: '操作失败',
         reviewTailRevised: '已按顾问意见修订',
         reviewTailReceived: '已附顾问审阅意见',
         reviewTailShow: '查看建议',
@@ -141,6 +148,30 @@ window.__ModuleLoader__.load({
         budgetUnlimited: '不限',
         decisionLog: '决策日志',
         decisionLogHint: '把每次顾问介入的元数据写到本地文件（只记次数、耗时、Token 与建议哈希，不记正文），便于事后统计效果。',
+        privacyTier: '隐私档位',
+        privacyTierHint: '完整档把整段对话（含工具结果、工具参数）发给顾问；摘要档只发用户与助手的文字轮次，中间产物不出本机。',
+        privacyTierFull: '完整',
+        privacyTierSummary: '摘要',
+        privacyTierFullBrief: '整段对话都发',
+        privacyTierSummaryBrief: '只发对话文字',
+        privacyTierSummaryWarn: '摘要档下顾问看不到工具结果、工具参数与图片，交付前审阅可能漏判或误打回；只在你确认对话文字已足够说明问题时使用。',
+        outboundImagesMutedHint: '摘要档不外发图片，这里的设置暂不生效。',
+        redaction: '脱敏与凭据',
+        redactionHint: '脱敏会把路径、邮箱等机器标识打码；凭据处理决定正文命中密钥时是打码继续还是整包拦截。',
+        redactBeforeSend: '外发前脱敏',
+        redactBeforeSendHint: '把路径、邮箱、长数字等机器标识在发送前打码。',
+        secretPolicy: '凭据处理',
+        secretPolicyMask: '打码继续',
+        secretPolicyBlock: '整包拦截',
+        outboundImages: '外发图片',
+        outboundImagesHint: '关掉就完全不把图片发给顾问；开着也受张数与单图体积上限约束。',
+        outboundImagesEnabled: '允许外发图片',
+        outboundImagesEnabledHint: '关掉后图片一律不外发（正文里的图片占位仍在）。',
+        maxOutboundImages: '图片张数上限',
+        maxOutboundImagesHint: '一次外发最多带几张图片，0 表示不限。',
+        maxOutboundImageBytes: '单图体积上限',
+        maxOutboundImageBytesHint: '超过这个字节数的图片不外发（默认 1 MB）。',
+        bytesUnit: '字节',
         save: '保存',
         saving: '保存中…',
         saved: '已保存',
@@ -186,6 +217,13 @@ window.__ModuleLoader__.load({
         finalReviewOn: 'On',
         finalReviewOff: 'Off',
         reviewRowTitle: 'Advisor review',
+        reviewActionIgnore: 'Ignore',
+        reviewActionQuote: 'Quote to input',
+        reviewActionIgnored: 'Ignored',
+        reviewActionIgnoredUnlogged: 'Ignored (not written to the decision log)',
+        reviewActionQuoted: 'Quoted to input',
+        reviewActionPending: 'Working…',
+        reviewActionFailed: 'Action failed',
         reviewTailRevised: 'Revised after advisor review',
         reviewTailReceived: 'Advisor review attached',
         reviewTailShow: 'View advice',
@@ -274,6 +312,30 @@ window.__ModuleLoader__.load({
         budgetUnlimited: 'unlimited',
         decisionLog: 'Decision log',
         decisionLogHint: 'Write each advisor call metadata to a local file (counts, latency, tokens and an advice hash — never the text) so you can review the effect afterwards.',
+        privacyTier: 'Privacy tier',
+        privacyTierHint: 'The full tier sends the whole conversation (including tool results and arguments); the summary tier sends only the user and assistant turns, so intermediate artifacts never leave this machine.',
+        privacyTierFull: 'Full',
+        privacyTierSummary: 'Summary',
+        privacyTierFullBrief: 'Whole conversation',
+        privacyTierSummaryBrief: 'Conversation text only',
+        privacyTierSummaryWarn: 'In the summary tier the advisor cannot see tool results, tool arguments or images, so the pre-delivery review may miss real problems or push back on the wrong ones. Use it only when the conversation text already says enough.',
+        outboundImagesMutedHint: 'The summary tier never sends images, so these settings do not apply.',
+        redaction: 'Redaction and secrets',
+        redactionHint: 'Redaction masks machine identifiers such as paths and emails; the secret policy decides whether detected credentials are masked or the whole request is blocked.',
+        redactBeforeSend: 'Redact before sending',
+        redactBeforeSendHint: 'Mask paths, emails and long numbers before sending.',
+        secretPolicy: 'Secret handling',
+        secretPolicyMask: 'Mask and continue',
+        secretPolicyBlock: 'Block everything',
+        outboundImages: 'Images',
+        outboundImagesHint: 'Turning this off never sends images to the advisor; leaving it on still respects the count and per-image size caps.',
+        outboundImagesEnabled: 'Allow sending images',
+        outboundImagesEnabledHint: 'When off, images are never sent (their placeholders stay in the text).',
+        maxOutboundImages: 'Image count cap',
+        maxOutboundImagesHint: 'How many images one request may carry; 0 means no limit.',
+        maxOutboundImageBytes: 'Per-image size cap',
+        maxOutboundImageBytesHint: 'Images larger than this are not sent (default 1 MB).',
+        bytesUnit: 'bytes',
         save: 'Save',
         saving: 'Saving…',
         saved: 'Saved',
@@ -456,6 +518,10 @@ window.__ModuleLoader__.load({
       '.ca-reviewPreview{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#6b7280);font-size:12.5px}',
       '.ca-reviewChevron{flex:none;color:var(--dsw-alias-label-secondary,#6b7280);transition:transform .12s ease}',
       '.ca-reviewBody{box-sizing:border-box;width:calc(100% - 20px);max-height:200px;margin:4px 0 6px 20px;padding:10px 12px;overflow:auto;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-markdown-code-block,rgba(127,127,127,.08));color:var(--dsw-alias-label-secondary,#374151);font-size:12.5px;line-height:18px;white-space:pre-wrap;word-break:break-word}',
+      '.ca-reviewActions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 2px 20px}',
+      '.ca-reviewActionBtn{padding:1px 8px;border:1px solid var(--dsw-alias-line-secondary,rgba(127,127,127,.24));border-radius:999px;background:none;color:var(--dsw-alias-label-secondary,#4b5563);font:inherit;font-size:11.5px;line-height:18px;cursor:pointer}',
+      '.ca-reviewActionBtn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1));color:var(--dsw-alias-label-primary,inherit)}',
+      '.ca-reviewActionNotice{color:var(--dsw-alias-label-tertiary,#6b7280);font-size:11.5px;line-height:18px}',
       '.ca-revisionTail{display:flex;flex-direction:column;gap:6px;padding:7px 10px;border:1px solid var(--dsw-alias-line-secondary,rgba(127,127,127,.18));border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.04));font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#4b5563)}',
       '.ca-revisionHeader{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}',
       '.ca-revisionLabel{font-weight:500;color:var(--dsw-alias-label-primary,inherit)}',
@@ -535,6 +601,7 @@ window.__ModuleLoader__.load({
     var NS = 'consult-advisor'
     var PROBE_PATH = '/plugins/consult-advisor/test'
     var STATS_PATH = '/plugins/consult-advisor/stats'
+    var REVIEW_ACTION_PATH = '/plugins/consult-advisor/review-action'
 
     function normalizeKey(provider, model) {
       var p = typeof provider === 'string' ? provider.trim().toLowerCase() : ''
@@ -636,6 +703,53 @@ window.__ModuleLoader__.load({
         ? ('?sessionId=' + encodeURIComponent(sessionId))
         : ''
       return fetchFn(resolveHttpOrigin() + STATS_PATH + query, { method: 'GET' }).then(function (res) {
+        if (!res) return { ok: false, status: 'no_endpoint', reason: 'no_response' }
+        if (res.status === 404) return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+        return res.json().then(function (data) {
+          if (data && typeof data === 'object') return data
+          return { ok: false, status: 'unavailable', reason: 'invalid_response' }
+        }, function () {
+          return { ok: false, status: 'unavailable', reason: 'invalid_json' }
+        })
+      }, function () {
+        return { ok: false, status: 'no_endpoint', reason: 'network_error' }
+      })
+    }
+
+    /**
+     * 归一化单图体积上限（字节）。
+     *
+     * 非法值**回落到默认值**（1048576 = 1 MB），不是 0：宿主侧配置归一化用的也是
+     * 「非法即回落默认」，两边口径必须一致，否则输入框会显示「没设上限」，
+     * 而实际生效的是 1 MB。
+     * @param {unknown} raw 原始值。
+     * @returns {number} 上限字节数。
+     */
+    function normalizeImageBytes(raw) {
+      var n = typeof raw === 'number' ? raw : Number(raw)
+      if (!Number.isFinite(n) || n <= 0) return 1048576
+      return Math.floor(n)
+    }
+
+    /**
+     * 上报一次审阅行动作（目前只有「忽略」）。
+     *
+     * 请求体只带**关联令牌**（决策 id）与元数据，**不带建议正文**：
+     * 建议正文一个字节都不出浏览器，宿主也只写哈希与计数。
+     * @param {{action: string, decisionId: string, sessionId?: string, route?: string}} payload 动作与关联信息。
+     * @returns {Promise<{ok: boolean, status: string, reason?: string}>} 结果。
+     */
+    function postReviewAction(payload) {
+      var fetchFn = resolveFetchFn()
+      if (!fetchFn) {
+        return Promise.resolve({ ok: false, status: 'no_endpoint', reason: 'no_fetch' })
+      }
+      var init = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+      return fetchFn(resolveHttpOrigin() + REVIEW_ACTION_PATH, init).then(function (res) {
         if (!res) return { ok: false, status: 'no_endpoint', reason: 'no_response' }
         if (res.status === 404) return { ok: false, status: 'no_endpoint', reason: 'not_found' }
         return res.json().then(function (data) {
@@ -1074,6 +1188,15 @@ window.__ModuleLoader__.load({
         var decisionLogEnabled = value.decisionLogEnabled !== false
         var budgetSession = normalizeBudgetLimit(value.budgetMaxCallsPerSession)
         var budgetDay = normalizeBudgetLimit(value.budgetMaxCallsPerDay)
+        // 隐私档位：'full' 完整转发；'summary' 只发对话文字（工具结果与图片都不出本机）。
+        var privacyTier = value.privacyTier === 'summary' ? 'summary' : 'full'
+        var redactBeforeSend = value.redactBeforeSend !== false
+        var secretPolicy = value.secretPolicy === 'block' ? 'block' : 'mask'
+        var outboundImagesEnabled = value.outboundImagesEnabled !== false
+        var maxOutboundImages = normalizeBudgetLimit(value.maxOutboundImages)
+        var maxOutboundImageBytes = normalizeImageBytes(value.maxOutboundImageBytes)
+        // 摘要档根本不外发图片（图片挂在用户/助手消息上），所以这里的三个控件无效。
+        var imagesMoot = privacyTier === 'summary'
 
         var catalogState = useState({ status: 'loading', groups: [], error: undefined })
         var catalog = catalogState[0]
@@ -1265,6 +1388,40 @@ window.__ModuleLoader__.load({
 
         var onToggleDecisionLog = function () {
           runOps([{ op: 'set', path: ['decisionLogEnabled'], value: !decisionLogEnabled }])
+        }
+
+        var onPickPrivacyTier = function (nextTier) {
+          if (nextTier !== 'full' && nextTier !== 'summary') return
+          if (nextTier === privacyTier) return
+          runOps([{ op: 'set', path: ['privacyTier'], value: nextTier }])
+        }
+
+        var onToggleRedact = function () {
+          runOps([{ op: 'set', path: ['redactBeforeSend'], value: !redactBeforeSend }])
+        }
+
+        var onPickSecretPolicy = function (nextPolicy) {
+          if (nextPolicy !== 'mask' && nextPolicy !== 'block') return
+          if (nextPolicy === secretPolicy) return
+          runOps([{ op: 'set', path: ['secretPolicy'], value: nextPolicy }])
+        }
+
+        var onToggleOutboundImages = function () {
+          runOps([{ op: 'set', path: ['outboundImagesEnabled'], value: !outboundImagesEnabled }])
+        }
+
+        var onPickMaxImages = function (raw) {
+          var n = Math.round(Number(raw))
+          if (!Number.isFinite(n) || n < 0) return
+          if (n === maxOutboundImages) return
+          runOps([{ op: 'set', path: ['maxOutboundImages'], value: n }])
+        }
+
+        var onPickMaxImageBytes = function (raw) {
+          var n = Math.round(Number(raw))
+          if (!Number.isFinite(n) || n <= 0) return
+          if (n === maxOutboundImageBytes) return
+          runOps([{ op: 'set', path: ['maxOutboundImageBytes'], value: n }])
         }
 
         var onPickBudget = function (path, raw) {
@@ -1550,6 +1707,98 @@ window.__ModuleLoader__.load({
                 disabled: disabled,
                 onClick: onToggleDecisionLog,
               }, h('span', { className: 'ca-knob' })))),
+
+          // 3.7 隐私：档位 / 脱敏与凭据 / 图片外发三道闸门
+          h('div', { className: 'ca-section', 'data-section': 'privacy' },
+            h('div', { className: 'ca-row' },
+              h('div', null,
+                h('div', { className: 'ca-title' }, t.privacyTier),
+                h('div', { className: 'ca-hint' }, t.privacyTierHint)),
+              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.privacyTier },
+                h('button', {
+                  type: 'button',
+                  className: 'ca-segBtn',
+                  'data-privacy-tier': 'full',
+                  'data-active': privacyTier === 'full' ? 'true' : 'false',
+                  disabled: disabled,
+                  onClick: function () { onPickPrivacyTier('full') },
+                }, t.privacyTierFull),
+                h('button', {
+                  type: 'button',
+                  className: 'ca-segBtn',
+                  'data-privacy-tier': 'summary',
+                  'data-active': privacyTier === 'summary' ? 'true' : 'false',
+                  disabled: disabled,
+                  onClick: function () { onPickPrivacyTier('summary') },
+                }, t.privacyTierSummary))),
+            privacyTier === 'summary'
+              ? h('div', { className: 'ca-hint', 'data-privacy-warning': 'true' }, t.privacyTierSummaryWarn)
+              : null,
+            h('div', { className: 'ca-row' },
+              h('div', null,
+                h('div', { className: 'ca-title' }, t.redaction),
+                h('div', { className: 'ca-hint' }, t.redactionHint)),
+              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.redaction },
+                h('button', {
+                  type: 'button',
+                  className: 'ca-segBtn',
+                  'data-redact': 'true',
+                  'data-active': redactBeforeSend ? 'true' : 'false',
+                  disabled: disabled,
+                  onClick: onToggleRedact,
+                }, t.redactBeforeSend),
+                h('button', {
+                  type: 'button',
+                  className: 'ca-segBtn',
+                  'data-secret-policy': 'mask',
+                  'data-active': secretPolicy === 'mask' ? 'true' : 'false',
+                  disabled: disabled,
+                  onClick: function () { onPickSecretPolicy('mask') },
+                }, t.secretPolicyMask),
+                h('button', {
+                  type: 'button',
+                  className: 'ca-segBtn',
+                  'data-secret-policy': 'block',
+                  'data-active': secretPolicy === 'block' ? 'true' : 'false',
+                  disabled: disabled,
+                  onClick: function () { onPickSecretPolicy('block') },
+                }, t.secretPolicyBlock))),
+            h('div', { className: 'ca-row' },
+              h('div', null,
+                h('div', { className: 'ca-title' }, t.outboundImages),
+                h('div', { className: 'ca-hint' }, t.outboundImagesHint),
+                imagesMoot ? h('div', { className: 'ca-hint', 'data-images-muted': 'true' }, t.outboundImagesMutedHint) : null),
+              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.outboundImages },
+                h('button', {
+                  type: 'button',
+                  className: 'ca-segBtn',
+                  'data-outbound-images': 'true',
+                  'data-active': outboundImagesEnabled ? 'true' : 'false',
+                  disabled: disabled,
+                  onClick: onToggleOutboundImages,
+                }, t.outboundImagesEnabled),
+                [0, 2, 4, 8].map(function (preset) {
+                  return h('button', {
+                    key: 'images-' + String(preset),
+                    type: 'button',
+                    className: 'ca-menuEffortPill',
+                    'data-image-count-preset': String(preset),
+                    'data-selected': maxOutboundImages === preset ? 'true' : 'false',
+                    disabled: disabled || imagesMoot,
+                    onClick: function () { onPickMaxImages(preset) },
+                  }, preset === 0 ? t.budgetUnlimited : String(preset))
+                }),
+                [262144, 1048576, 4194304].map(function (preset) {
+                  return h('button', {
+                    key: 'bytes-' + String(preset),
+                    type: 'button',
+                    className: 'ca-menuEffortPill',
+                    'data-image-bytes-preset': String(preset),
+                    'data-selected': maxOutboundImageBytes === preset ? 'true' : 'false',
+                    disabled: disabled || imagesMoot,
+                    onClick: function () { onPickMaxImageBytes(preset) },
+                  }, preset === 262144 ? '256 KB' : preset === 1048576 ? '1 MB' : '4 MB')
+                })))),
 
           // 4. 生效范围 + 指定主模型多选
           h('div', { className: 'ca-section' },
@@ -2335,7 +2584,6 @@ window.__ModuleLoader__.load({
     var ADVISOR_REVIEW_DEF_KIND = 'advisor-review'
     var ADVISOR_REVIEW_NODE_KIND = 'advisor-review'
     var ADVISOR_REVIEW_TAIL_ID = 'consult-advisor'
-
     function extractMessageText(content) {
       if (!Array.isArray(content)) return ''
       var out = ''
@@ -2388,6 +2636,23 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * 取出这条建议的**决策 id**（关联令牌）。
+     *
+     * 令牌由宿主在注入审阅消息时写进 `source.decisionId`：它是决策日志里那条
+     * `decision` 记录的 id。客户端点「忽略」时把它原样回传，宿主就能把
+     * 「用户明说不采纳」挂到**正确的**那条建议上。
+     *
+     * 令牌里只有 id，**没有建议正文**。
+     * @param {unknown} source 消息的 source 对象。
+     * @returns {string} 决策 id；没有则是空串。
+     */
+    function extractDecisionId(source) {
+      if (!source || typeof source !== 'object') return ''
+      var value = source.decisionId
+      return typeof value === 'string' ? value.trim() : ''
+    }
+
     function firstLinePreview(text, maxChars) {
       var limit = typeof maxChars === 'number' && maxChars > 0 ? maxChars : 88
       if (typeof text !== 'string') return ''
@@ -2433,6 +2698,7 @@ window.__ModuleLoader__.load({
             outcome: meta.outcome,
             summary: typeof source.summary === 'string' ? source.summary : '',
             advice: extractAdviceBody(text),
+            decisionId: extractDecisionId(source),
           }
         },
         update: function (context) {
@@ -2556,14 +2822,71 @@ window.__ModuleLoader__.load({
       }
 
       function AdvisorReviewRow(props) {
-        var state = useState(false)
-        var open = state[0]
-        var setOpen = state[1]
+        var openState = useState(false)
+        var open = openState[0]
+        var setOpen = openState[1]
+        var noticeState = useState('')
+        var notice = noticeState[0]
+        var setNotice = noticeState[1]
         var lang = useLang()
         var data = props && props.node && props.node.data ? props.node.data : null
         if (!data) return null
         var bodyText = data.advice || data.summary || ''
         var preview = firstLinePreview(bodyText, 88)
+        // 「忽略」需要关联令牌（决策 id）；没有令牌就不显示这个按钮——
+        // 不能让用户点一个注定挂不上的动作。
+        var decisionId = typeof data.decisionId === 'string' ? data.decisionId : ''
+        var inputActions = props && props.inputActions ? props.inputActions : null
+        var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
+
+        /**
+         * 「忽略」：把「用户明说不采纳这条建议」写回决策日志。
+         *
+         * 请求只带决策 id（关联令牌）与元数据，**不带建议正文**。
+         */
+        function onIgnore() {
+          if (decisionId === '') return
+          setNotice('pending')
+          postReviewAction({
+            action: 'ignore',
+            decisionId: decisionId,
+            sessionId: sessionId,
+            route: data.route || '',
+          }).then(function (result) {
+            if (result && result.ok === true) {
+              setNotice(result.status === 'not_recorded' ? 'ignored_unlogged' : 'ignored')
+              return
+            }
+            setNotice('failed')
+          })
+        }
+
+        /**
+         * 「引用到输入框」：把这条建议的正文放进输入框（**不自动发送**）。
+         *
+         * 用的是宿主自己的 `inputActions.insertQuote`：它把文本作为一个原子引用块
+         * 插入输入框（Markdown 引用），用户可以接着写自己的话再发出去。
+         */
+        function onQuote() {
+          if (!inputActions || typeof inputActions.insertQuote !== 'function') {
+            setNotice('failed')
+            return
+          }
+          if (bodyText === '') {
+            setNotice('failed')
+            return
+          }
+          var inserted = inputActions.insertQuote(bodyText)
+          setNotice(inserted === true ? 'quoted' : 'failed')
+        }
+
+        var noticeText = notice === 'pending' ? lang.reviewActionPending
+          : notice === 'ignored' ? lang.reviewActionIgnored
+          : notice === 'ignored_unlogged' ? lang.reviewActionIgnoredUnlogged
+          : notice === 'quoted' ? lang.reviewActionQuoted
+          : notice === 'failed' ? lang.reviewActionFailed
+          : ''
+
         return h('div', {
           className: 'ca-reviewRow',
           'data-advisor-review-row': data.id || 'true',
@@ -2585,7 +2908,27 @@ window.__ModuleLoader__.load({
         open ? h('div', {
           className: 'ca-reviewBody',
           'data-advisor-review-body': 'true',
-        }, bodyText) : null)
+        }, bodyText) : null,
+        open && (decisionId !== '' || bodyText !== '') ? h('div', {
+          className: 'ca-reviewActions',
+          'data-advisor-review-actions': 'true',
+        },
+        bodyText !== '' ? h('button', {
+          type: 'button',
+          className: 'ca-reviewActionBtn',
+          'data-advisor-review-action': 'quote',
+          onClick: onQuote,
+        }, lang.reviewActionQuote) : null,
+        decisionId !== '' ? h('button', {
+          type: 'button',
+          className: 'ca-reviewActionBtn',
+          'data-advisor-review-action': 'ignore',
+          onClick: onIgnore,
+        }, lang.reviewActionIgnore) : null,
+        noticeText ? h('span', {
+          className: 'ca-reviewActionNotice',
+          'data-advisor-review-notice': notice,
+        }, noticeText) : null) : null)
       }
 
       function AdvisorRevisionTail(props) {

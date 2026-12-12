@@ -3,6 +3,7 @@
 var NS = 'consult-advisor'
 var PROBE_PATH = '/plugins/consult-advisor/test'
 var STATS_PATH = '/plugins/consult-advisor/stats'
+var REVIEW_ACTION_PATH = '/plugins/consult-advisor/review-action'
 
 function normalizeKey(provider, model) {
   var p = typeof provider === 'string' ? provider.trim().toLowerCase() : ''
@@ -104,6 +105,53 @@ function fetchStats(sessionId) {
     ? ('?sessionId=' + encodeURIComponent(sessionId))
     : ''
   return fetchFn(resolveHttpOrigin() + STATS_PATH + query, { method: 'GET' }).then(function (res) {
+    if (!res) return { ok: false, status: 'no_endpoint', reason: 'no_response' }
+    if (res.status === 404) return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+    return res.json().then(function (data) {
+      if (data && typeof data === 'object') return data
+      return { ok: false, status: 'unavailable', reason: 'invalid_response' }
+    }, function () {
+      return { ok: false, status: 'unavailable', reason: 'invalid_json' }
+    })
+  }, function () {
+    return { ok: false, status: 'no_endpoint', reason: 'network_error' }
+  })
+}
+
+/**
+ * 归一化单图体积上限（字节）。
+ *
+ * 非法值**回落到默认值**（1048576 = 1 MB），不是 0：宿主侧配置归一化用的也是
+ * 「非法即回落默认」，两边口径必须一致，否则输入框会显示「没设上限」，
+ * 而实际生效的是 1 MB。
+ * @param {unknown} raw 原始值。
+ * @returns {number} 上限字节数。
+ */
+function normalizeImageBytes(raw) {
+  var n = typeof raw === 'number' ? raw : Number(raw)
+  if (!Number.isFinite(n) || n <= 0) return 1048576
+  return Math.floor(n)
+}
+
+/**
+ * 上报一次审阅行动作（目前只有「忽略」）。
+ *
+ * 请求体只带**关联令牌**（决策 id）与元数据，**不带建议正文**：
+ * 建议正文一个字节都不出浏览器，宿主也只写哈希与计数。
+ * @param {{action: string, decisionId: string, sessionId?: string, route?: string}} payload 动作与关联信息。
+ * @returns {Promise<{ok: boolean, status: string, reason?: string}>} 结果。
+ */
+function postReviewAction(payload) {
+  var fetchFn = resolveFetchFn()
+  if (!fetchFn) {
+    return Promise.resolve({ ok: false, status: 'no_endpoint', reason: 'no_fetch' })
+  }
+  var init = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }
+  return fetchFn(resolveHttpOrigin() + REVIEW_ACTION_PATH, init).then(function (res) {
     if (!res) return { ok: false, status: 'no_endpoint', reason: 'no_response' }
     if (res.status === 404) return { ok: false, status: 'no_endpoint', reason: 'not_found' }
     return res.json().then(function (data) {

@@ -15,6 +15,15 @@ export const CONFIRM_LABEL = '发送这一次'
 /** 取消按钮文案。 */
 export const CANCEL_LABEL = '不发送'
 
+/** 确认问题 id（第一问：是否发送）。 */
+export const CONFIRM_QUESTION_ID = 'consult-advisor-send'
+
+/** 编辑问题 id（第二问：是否改写请求包）。 */
+export const EDIT_QUESTION_ID = 'consult-advisor-edit'
+
+/** 第二问的「不改」选项文案（给用户一键走过的路）。 */
+export const EDIT_KEEP_LABEL = '不改，就发上面这份'
+
 /**
  * 计算要发送文本的散列（用于把确认绑定到这一份字节）。
  * @param {string} text 最终发送文本。
@@ -53,25 +62,61 @@ export function buildPreview(route, previewText) {
 
 /**
  * 发起一次确认。
+ *
+ * 两问一卡：
+ *   - 第一问 `consult-advisor-send`：**是否发送这一次**。语义与旧版逐字一致——
+ *     选「发送这一次」才继续；手输文字、选「不发送」、超时、关闭都不算确认。
+ *   - 第二问 `consult-advisor-edit`：**要不要改这份请求包**。只有这一问的自由文本
+ *     会被当成「改过的请求包」；留空（跳过）就按预览原样发。
+ *
+ * 为什么分成两问
+ * --------------
+ * 宿主提问卡片里，**同一问**里手输文字会把选项清空（单选 + 自定义文本互斥）。
+ * 所以若沿用一问，「用户在确认框里打了一句话」与「用户粘了一份改过的请求包」
+ * 在协议上无法区分——把前者当成后者，就等于让一次误触变成一次静默外发。
+ * 分成两问之后：手输只在**明确问「要不要改」的那一问**里才被当成改稿，
+ * 第一问的手输仍然是「不确认」。
+ *
  * @param {object} ctx 宿主上下文（用到 ctx.userQuestions）。
  * @param {{agent: object, signal: AbortSignal, route: object, previewText: string}} input 输入。
- * @returns {Promise<{confirmed: boolean, reason?: string}>} 确认结果。
+ * @returns {Promise<{confirmed: boolean, reason?: string, editedText?: string}>} 确认结果。
  */
 export async function requestConsent(ctx, input) {
   const { agent, signal, route, previewText } = input
   const detail = buildPreview(route, previewText)
+  const imageCount = typeof route.imageCount === 'number' && route.imageCount > 0 ? route.imageCount : 0
+  // 被闸门丢掉的图片必须**看得见**：否则用户会以为顾问看到了图，
+  // 却不知道它其实只拿到了文字。
+  const imagesDropped = typeof route.imagesDropped === 'number' && route.imagesDropped > 0
+    ? route.imagesDropped
+    : 0
+  const imageNote = imageCount > 0
+    ? `，含 ${imageCount} 张图片`
+    : ''
+  const droppedNote = imagesDropped > 0
+    ? `；另有 ${imagesDropped} 张因超出张数或体积上限未发送`
+    : ''
   let answer
   try {
     answer = await ctx.userQuestions.ask({
       agent,
       signal,
-      questions: [{
-        id: 'consult-advisor-send',
-        header: '确认发送',
-        question: `把当前对话发送给顾问路由 ${route.provider}/${route.model}（${route.bytes} 字节${typeof route.imageCount === 'number' && route.imageCount > 0 ? `，含 ${route.imageCount} 张图片` : ''}），用于一次审阅。是否发送这一次？`,
-        detail,
-        options: [{ label: CONFIRM_LABEL }, { label: CANCEL_LABEL }],
-      }],
+      questions: [
+        {
+          id: CONFIRM_QUESTION_ID,
+          header: '确认发送',
+          question: `把当前对话发送给顾问路由 ${route.provider}/${route.model}（${route.bytes} 字节${imageNote}${droppedNote}），用于一次审阅。是否发送这一次？`,
+          detail,
+          options: [{ label: CONFIRM_LABEL }, { label: CANCEL_LABEL }],
+        },
+        {
+          id: EDIT_QUESTION_ID,
+          header: '改写请求包',
+          question: '要改这份请求包再发吗？要改就把改好的完整内容粘在下面（改过的内容仍会再过一次凭据检查）；不改正样发就选「不改」。',
+          detail: '留空即按上面的预览原样发送。注意：改写只影响文字部分，图片仍按上面写的张数发送。',
+          options: [{ label: EDIT_KEEP_LABEL }],
+        },
+      ],
     })
   } catch (error) {
     if (signal.aborted) {
@@ -83,13 +128,21 @@ export async function requestConsent(ctx, input) {
 
   if (signal.aborted) return { confirmed: false, reason: isPhaseTimeout(signal.reason) ? 'confirmation_timeout' : 'cancelled' }
   const answers = Array.isArray(answer?.answers) ? answer.answers : []
-  const item = answers.find(entry => entry.id === 'consult-advisor-send')
-  if (item === undefined) return { confirmed: false, reason: 'no_answer' }
-  const selected = Array.isArray(item.selected) ? item.selected : []
-  const custom = typeof item.custom === 'string' ? item.custom.trim() : ''
+
+  // 第一问：语义与旧版逐字一致——手输文字 = 不确认。
+  const confirm = answers.find(entry => entry.id === CONFIRM_QUESTION_ID)
+  if (confirm === undefined) return { confirmed: false, reason: 'no_answer' }
+  const selected = Array.isArray(confirm.selected) ? confirm.selected : []
+  const custom = typeof confirm.custom === 'string' ? confirm.custom.trim() : ''
   if (custom.length > 0) return { confirmed: false, reason: 'custom_answer' }
   if (selected.length !== 1 || selected[0] !== CONFIRM_LABEL) {
     return { confirmed: false, reason: 'not_selected' }
   }
-  return { confirmed: true }
+
+  // 第二问：只有它的自由文本是「改过的请求包」。
+  // 跳过（selected 为空、无文本）与选中「不改」都按原样发。
+  const edit = answers.find(entry => entry.id === EDIT_QUESTION_ID)
+  const edited = typeof edit?.custom === 'string' ? edit.custom.trim() : ''
+  if (edited === '') return { confirmed: true }
+  return { confirmed: true, editedText: edited }
 }

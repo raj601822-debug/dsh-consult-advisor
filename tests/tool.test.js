@@ -106,6 +106,43 @@ test('focus 作为附注追加到对话末尾', async () => {
   assert.ok(ctx.calls.payload.includes('看看迁移有没有漏掉调用方'))
 })
 
+test('focus 在上限内逐字保留附注和转录前缀，包括旧切点、末尾选项及非 BMP 字符', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  const tool = createTool(ctx, { ...CONFIG, maxConsultationsPerTurn: 4 }, createRuntime())
+  const short = '简短问题'
+  await tool.execute({ focus: short }, exec())
+  const baseline = ctx.calls.payload
+  for (const focus of ['问'.repeat(499) + '📎B', '题'.repeat(1276) + '(b)', '🔍'.repeat(2048)]) {
+    const result = await tool.execute({ focus: `  ${focus}\n` }, exec())
+    assert.equal(result.status, 'ok')
+    assert.ok(ctx.calls.payload === baseline.replace(short, focus), `附注未完整保留：${[...focus].length} 码点`)
+  }
+})
+
+test('focus 工具及参数描述均明示上限与超限后果', () => {
+  const tool = createTool(makeCtx(), CONFIG, createRuntime())
+  for (const text of [tool.description, tool.parameters.properties.focus.description]) {
+    assert.match(text, /2048 Unicode code points/)
+    assert.match(text, /not sent/i)
+  }
+})
+
+test('focus 超限时不发起咨询、不消耗本轮次数，明确要求压缩重发', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  const tool = createTool(ctx, { ...CONFIG, maxConsultationsPerTurn: 1 }, createRuntime())
+  const result = await tool.execute({ focus: '问'.repeat(2048) + '？' }, exec())
+  assert.equal(ctx.calls.streamed, 0)
+  assert.equal(ctx.calls.asked, 0)
+  assert.equal(result.status, 'not_applicable')
+  assert.equal(result.reason, 'focus_too_long')
+  assert.equal(result.advice, undefined)
+  assert.equal(result.verdict, undefined)
+  const text = tool.output.render({}, result)[0].text
+  assert.match(text, /focus.*2048.*压缩.*重发/)
+  assert.match(text, /未发送.*本轮没有给出意见/)
+  assert.equal((await tool.execute({ focus: '压缩后的问题' }, exec())).status, 'ok')
+})
+
 test('confirmBeforeSend=false 时跳过确认直接外发（完全对齐 MiniMax）', async () => {
   const ctx = makeCtx({ advisorOutput: ADVICE })
   const config = { ...CONFIG, confirmBeforeSend: false }
@@ -193,6 +230,77 @@ test('确认期间对话变化则判 stale，不外发', async () => {
   const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
   assert.equal(result.status, 'stale')
   assert.equal(ctx.calls.streamed, 0)
+})
+
+test('可编辑请求包：第二问改过的文本才是真正发出去的那份', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  ctx.userQuestions.ask = async () => ({
+    answers: [
+      { id: 'consult-advisor-send', selected: ['发送这一次'] },
+      { id: 'consult-advisor-edit', selected: [], custom: '改过的请求包正文' },
+    ],
+  })
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.equal(ctx.calls.payload, '改过的请求包正文')
+  assert.ok(!ctx.calls.payload.includes('def merge'), '改过的包就是发出去的那份，原包不再发')
+})
+
+test('可编辑请求包：改稿命中高置信凭据时整包拦截，不外发', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  ctx.userQuestions.ask = async () => ({
+    answers: [
+      { id: 'consult-advisor-send', selected: ['发送这一次'] },
+      { id: 'consult-advisor-edit', selected: [], custom: 'token: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345' },
+    ],
+  })
+  const config = { ...CONFIG, secretPolicy: 'block' }
+  const result = await createTool(ctx, config, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'blocked_content')
+  assert.equal(ctx.calls.streamed, 0, '被拦下时不得派发')
+})
+
+test('可编辑请求包：确认后会话变了，改稿一并作废（不得照旧发）', async () => {
+  const events = sessionEvents()
+  const ctx = makeCtx({ events })
+  ctx.userQuestions.ask = async () => {
+    // 模拟「用户确认之后、派发之前」会话又变了。
+    events.push({ seq: 7, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '新增内容' }] } } })
+    return {
+      answers: [
+        { id: 'consult-advisor-send', selected: ['发送这一次'] },
+        { id: 'consult-advisor-edit', selected: [], custom: '改过的请求包正文' },
+      ],
+    }
+  }
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'stale')
+  assert.equal(ctx.calls.streamed, 0, '会话变了就不得派发')
+  assert.equal(ctx.calls.payload, undefined, '改稿也不得发出')
+})
+
+test('可编辑请求包：改稿被截断时主模型必须知道（它的意见可能基于残缺输入）', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  ctx.userQuestions.ask = async () => ({
+    answers: [
+      { id: 'consult-advisor-send', selected: ['发送这一次'] },
+      // 远超 maxConversationBytes（默认 120000 字节）的改稿。
+      { id: 'consult-advisor-edit', selected: [], custom: '改过的请求包正文'.repeat(30000) },
+    ],
+  })
+  const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.equal(result.payloadTruncated, true, '结果里要标出请求包被截')
+  assert.ok(ctx.calls.payload.includes('cut off here'), '实际发出的正文里要有截断标记')
+})
+
+test('隐私档位 summary：工具结果不出本机（工具通道同样生效）', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  const config = { ...CONFIG, privacyTier: 'summary' }
+  const result = await createTool(ctx, config, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.ok(ctx.calls.payload.includes('把两个已排序数组合并'), '对话文字仍在')
+  assert.ok(!ctx.calls.payload.includes('def merge'), '工具结果不得外发')
 })
 
 test('顾问输出为空判 invalid_output', async () => {

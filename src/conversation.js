@@ -118,7 +118,7 @@ export function splitBlocks(blocks) {
  * @param {number} maxBytes 上限。
  * @returns {{text: string, truncated: boolean}} 结果。
  */
-function clip(text, maxBytes = MAX_MESSAGE_BYTES) {
+export function clip(text, maxBytes = MAX_MESSAGE_BYTES) {
   const cut = cutToBytes(text, maxBytes)
   if (!cut.truncated) return { text: cut.text, truncated: false }
   return { text: `${cut.text}\n[…truncated…]`, truncated: true }
@@ -174,6 +174,16 @@ function jsonArgReplacer(_key, value) {
  * @returns {string} 紧凑参数文本。
  */
 export function formatToolArgs(rawArgs, maxBytes = MAX_TOOL_ARGS_BYTES) {
+  return formatToolArgsWithMeta(rawArgs, maxBytes).text
+}
+
+/** 使用裁剪器的真实结果；参数原文也可能包含字面量 [truncated]。 */
+export function formatToolArgsWithMeta(rawArgs, maxBytes = MAX_TOOL_ARGS_BYTES) {
+  const cut = cutToBytes(normalizeToolArgs(rawArgs), maxBytes)
+  return { text: cut.truncated ? `${cut.text}…[truncated]` : cut.text, truncated: cut.truncated }
+}
+
+function normalizeToolArgs(rawArgs) {
   if (rawArgs === undefined || rawArgs === null) return ''
   let normalized = ''
   if (typeof rawArgs === 'string') {
@@ -202,9 +212,7 @@ export function formatToolArgs(rawArgs, maxBytes = MAX_TOOL_ARGS_BYTES) {
   } else {
     normalized = String(rawArgs).trim()
   }
-  if (normalized === '' || normalized === '{}') return ''
-  const cut = cutToBytes(normalized, maxBytes)
-  return cut.truncated ? `${cut.text}…[truncated]` : cut.text
+  return normalized === '{}' ? '' : normalized
 }
 
 /**
@@ -352,7 +360,8 @@ function clipMessageToBudget(message, allowedBytes) {
     ? Buffer.byteLength(message.args, 'utf8') + 16
     : 0
   const room = Math.max(allowedBytes - 64 - argsBytes - 128, 0)
-  return { ...message, content: clip(String(message?.content ?? ''), room).text }
+  const cut = clip(String(message?.content ?? ''), room)
+  return cut.truncated ? { ...message, content: cut.text, clipped: true } : message
 }
 
 /**
@@ -435,7 +444,7 @@ export function trimConversation(messages, maxBytes) {
   return {
     messages: result,
     omitted,
-    truncated: omitted > 0,
+    truncated: omitted > 0 || anchorMessages.some((message, i) => message !== messages[anchorIndexes[i]]),
     images: collectImages(result),
   }
 }
@@ -514,11 +523,12 @@ export function compactConversation(messages) {
       : rawArgs
     const argsCap = needsCompactArgs ? { argsMaxBytes: COMPACT_TOOL_ARGS_BYTES } : {}
     if (Buffer.byteLength(raw, 'utf8') <= COMPACT_READ_PREVIEW_BYTES) {
-      return compactArgs !== rawArgs ? { ...message, args: compactArgs, ...argsCap } : message
+      return needsCompactArgs ? { ...message, args: compactArgs, ...argsCap, compacted: true } : message
     }
     const preview = clip(raw, COMPACT_READ_PREVIEW_BYTES).text
     return {
       ...message,
+      compacted: true,
       ...(compactArgs.length > 0 ? { args: compactArgs, ...argsCap } : {}),
       content: `${preview}\n[earlier ${message.name ?? 'tool'} output compacted]`,
     }

@@ -32,6 +32,7 @@ import { createInsights } from './src/insights.js'
 import { mainModelSection, stuckNudge } from './src/policy.js'
 import { createProactivePreStep } from './src/proactive.js'
 import { probeAdvisorRoute, registerProbeRoute, registerStatsRoute } from './src/probe.js'
+import { registerReviewActionRoute } from './src/review-action.js'
 import { createRuntime } from './src/runtime.js'
 import { createTool } from './src/tool.js'
 
@@ -90,6 +91,36 @@ export const Config = z.object({
   /** 决策日志：把每次顾问介入的元数据落盘（不含正文），便于跨会话汇总效果。 */
   decisionLogEnabled: z.boolean().default(true).volatile()
     .description({ zh: '决策日志：把每次顾问介入的元数据写到本地文件，不记正文。', en: 'Decision log: write each advisor call metadata to a local file; no text is stored.' }),
+  /**
+   * 隐私档位：`full` 完整转发对话；`summary` 只转发用户与助手的文字轮次
+   * （工具结果、工具参数、运行时通知一律不出本机）。
+   */
+  privacyTier: z.string().default('full').volatile()
+    .description({ zh: '隐私档位：完整发送对话，或只发送对话摘要（工具结果不出本机）。', en: 'Privacy tier: send the whole conversation, or a summary without tool results.' }),
+  /** 图片外发总闸门：关掉就完全不外发图片。 */
+  outboundImagesEnabled: z.boolean().default(true).volatile()
+    .description({ zh: '外发图片：关掉就完全不把图片发给顾问。', en: 'Send images: turn off to never send images to the advisor.' }),
+  /** 一次外发最多带几张图片（0 = 不限）。 */
+  maxOutboundImages: z.number().default(4).volatile()
+    .description({ zh: '图片张数上限：一次外发最多带几张图，0 表示不限。', en: 'Image count cap: how many images one request may carry (0 = no limit).' }),
+  /** 单张图片的编码字节上限（超过的图片直接不带）。 */
+  maxOutboundImageBytes: z.number().default(1048576).volatile()
+    .description({ zh: '单图体积上限：超过这个字节数的图片不外发（默认 1 MB）。', en: 'Per-image size cap: images larger than this are not sent (default 1 MB).' }),
+  /** 外发前是否对完整对话做机器标识脱敏（路径/邮箱/长数字）。 */
+  redactBeforeSend: z.boolean().default(true).volatile()
+    .description({ zh: '脱敏：外发前把路径、邮箱等机器标识打码。', en: 'Redaction: mask paths, emails and other machine identifiers before sending.' }),
+  /** 正文命中高置信凭据时的动作：mask 原地打码；block 整包拦截。 */
+  secretPolicy: z.string().default('mask').volatile()
+    .description({ zh: '凭据处理：命中密钥时打码继续，或整包拦截不发。', en: 'Secret handling: mask and continue, or block the whole request.' }),
+  /**
+   * 降级路由（`provider/model`）：主路由遇到限流 / 5xx / 路由不可用时，
+   * 换这条**用户显式配置**的路由再试一次；留空表示不降级，只报失败。
+   *
+   * 这是失败路径上的「换一条路由」，与 #9 的 `gates.fallback`（顾问未按格式输出
+   * → 保守打回）无关：两者不共用字段、不共用判定路径。
+   */
+  fallbackRoute: z.string().default('').volatile()
+    .description({ zh: '降级路由：主路由限流或出错时换这条路由重试一次（留空则不降级）。', en: 'Fallback route: retry once on this route when the main one is rate-limited or fails (empty disables it).' }),
   /** 会话内顾问调用次数上限；0 = 不限。 */
   budgetMaxCallsPerSession: z.number().default(0).volatile()
     .description({ zh: '会话上限：单个会话内最多请顾问几次，0 表示不限。', en: 'Session cap: how many advisor calls one session may make; 0 means unlimited.' }),
@@ -403,6 +434,8 @@ export function apply(ctx, rawConfig) {
   // 设置页「测试应答」按钮与「本次运行统计」走的宿主 HTTP 端点（仅在有 webServer 时挂载）。
   const disposeProbeRoute = registerProbeRoute(ctx, () => current().config)
   const disposeStatsRoute = registerStatsRoute(ctx, runtime)
+  // 审阅行的「忽略」动作：把用户的表态写回决策日志（仅在有 webServer 时挂载）。
+  const disposeReviewActionRoute = registerReviewActionRoute(ctx, { insights })
 
   // DSH Go 原生插槽（状态条 + 输入框胶囊 + 顾问控制/统计面板 + 顾问模型选择面板）。
   // 必须用 ctx.inject(['dshGo'], …)：dshGo 只在装了 dsh-go 桥接的主机上存在，
@@ -642,6 +675,7 @@ export function apply(ctx, rawConfig) {
     disposeStuckContext?.()
     disposeProbeRoute?.()
     disposeStatsRoute?.()
+    disposeReviewActionRoute?.()
     disposeDshGo?.()
     disposeAdaptersUpdated?.()
     disposeCredentialsUpdated?.()

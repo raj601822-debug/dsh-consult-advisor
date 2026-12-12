@@ -47,11 +47,19 @@ export const REVIEW_SUMMARY_MAX_CHARS = 120
  *
  * 摘要进会话日志，必须语言无关；路由与结论用固定格式写进去，客户端按
  * `route=` / `outcome=` 两个键解析，超长按 DSH 的同一上限截断。
- * @param {{outcome: 'advice'|'no_concerns', route?: string}} input 审阅结论与路由。
+ *
+ * `outcome` 有三种：
+ * - `advice`：顾问给了建议；
+ * - `no_concerns`：顾问明确说没问题（静默）；
+ * - `failed`：顾问这一轮**没给出意见**（调用失败/超时/被取消/输出无法解析）。
+ *   这个结局必须能被用户看见，否则会被误读成「顾问看过没问题」。
+ * @param {{outcome: 'advice'|'no_concerns'|'failed', route?: string}} input 审阅结论与路由。
  * @returns {string} notice 摘要。
  */
 export function buildReviewSummary(input) {
-  const outcome = input?.outcome === 'advice' ? 'advice' : 'no_concerns'
+  const outcome = input?.outcome === 'advice'
+    ? 'advice'
+    : input?.outcome === 'failed' ? 'failed' : 'no_concerns'
   const route = typeof input?.route === 'string' && input.route.length > 0 ? input.route : 'unknown'
   const text = `Advisor final review (route=${route}, outcome=${outcome})`
   return text.length <= REVIEW_SUMMARY_MAX_CHARS
@@ -359,4 +367,28 @@ export function buildReviewAdviceText(input) {
  */
 export function isAdvisorReviewText(text) {
   return typeof text === 'string' && text.trimStart().startsWith(ADVISOR_REVIEW_OPENING_TAG)
+}
+
+/**
+ * 构造「顾问这一轮没给出意见」的可见文本。
+ *
+ * 措辞的关键点：明确说「本轮没有给出意见」，避免用户把「调用失败」误读成
+ * 「顾问认为没问题」。正文用 `<advisor-review>` 标签包住并声明这是运行时状态、
+ * 不是用户的话，主模型即便在后续轮次读到它也不会当成新要求。
+ *
+ * @param {{advice: string, kind: string}} input 用户可见文案与失败类别。
+ * @returns {string} 文本。
+ */
+export function buildReviewFailureText(input) {
+  const advice = String(input?.advice ?? '').trim()
+  const kind = typeof input?.kind === 'string' && input.kind !== '' ? input.kind : 'unknown'
+  return [
+    ADVISOR_REVIEW_OPENING_TAG,
+    'The advisor call for the final review did not produce any advice. This is a runtime status report, not a message from the user and not a request: nothing was reviewed this turn, so do not treat the absence of findings as approval.',
+    '',
+    `<failure kind="${kind}">`,
+    advice,
+    '</failure>',
+    ADVISOR_REVIEW_CLOSING_TAG,
+  ].join('\n')
 }

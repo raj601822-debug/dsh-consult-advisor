@@ -106,6 +106,15 @@ function createAdvisorSection(deps) {
     var decisionLogEnabled = value.decisionLogEnabled !== false
     var budgetSession = normalizeBudgetLimit(value.budgetMaxCallsPerSession)
     var budgetDay = normalizeBudgetLimit(value.budgetMaxCallsPerDay)
+    // 隐私档位：'full' 完整转发；'summary' 只发对话文字（工具结果与图片都不出本机）。
+    var privacyTier = value.privacyTier === 'summary' ? 'summary' : 'full'
+    var redactBeforeSend = value.redactBeforeSend !== false
+    var secretPolicy = value.secretPolicy === 'block' ? 'block' : 'mask'
+    var outboundImagesEnabled = value.outboundImagesEnabled !== false
+    var maxOutboundImages = normalizeBudgetLimit(value.maxOutboundImages)
+    var maxOutboundImageBytes = normalizeImageBytes(value.maxOutboundImageBytes)
+    // 摘要档根本不外发图片（图片挂在用户/助手消息上），所以这里的三个控件无效。
+    var imagesMoot = privacyTier === 'summary'
 
     var catalogState = useState({ status: 'loading', groups: [], error: undefined })
     var catalog = catalogState[0]
@@ -297,6 +306,40 @@ function createAdvisorSection(deps) {
 
     var onToggleDecisionLog = function () {
       runOps([{ op: 'set', path: ['decisionLogEnabled'], value: !decisionLogEnabled }])
+    }
+
+    var onPickPrivacyTier = function (nextTier) {
+      if (nextTier !== 'full' && nextTier !== 'summary') return
+      if (nextTier === privacyTier) return
+      runOps([{ op: 'set', path: ['privacyTier'], value: nextTier }])
+    }
+
+    var onToggleRedact = function () {
+      runOps([{ op: 'set', path: ['redactBeforeSend'], value: !redactBeforeSend }])
+    }
+
+    var onPickSecretPolicy = function (nextPolicy) {
+      if (nextPolicy !== 'mask' && nextPolicy !== 'block') return
+      if (nextPolicy === secretPolicy) return
+      runOps([{ op: 'set', path: ['secretPolicy'], value: nextPolicy }])
+    }
+
+    var onToggleOutboundImages = function () {
+      runOps([{ op: 'set', path: ['outboundImagesEnabled'], value: !outboundImagesEnabled }])
+    }
+
+    var onPickMaxImages = function (raw) {
+      var n = Math.round(Number(raw))
+      if (!Number.isFinite(n) || n < 0) return
+      if (n === maxOutboundImages) return
+      runOps([{ op: 'set', path: ['maxOutboundImages'], value: n }])
+    }
+
+    var onPickMaxImageBytes = function (raw) {
+      var n = Math.round(Number(raw))
+      if (!Number.isFinite(n) || n <= 0) return
+      if (n === maxOutboundImageBytes) return
+      runOps([{ op: 'set', path: ['maxOutboundImageBytes'], value: n }])
     }
 
     var onPickBudget = function (path, raw) {
@@ -582,6 +625,98 @@ function createAdvisorSection(deps) {
             disabled: disabled,
             onClick: onToggleDecisionLog,
           }, h('span', { className: 'ca-knob' })))),
+
+      // 3.7 隐私：档位 / 脱敏与凭据 / 图片外发三道闸门
+      h('div', { className: 'ca-section', 'data-section': 'privacy' },
+        h('div', { className: 'ca-row' },
+          h('div', null,
+            h('div', { className: 'ca-title' }, t.privacyTier),
+            h('div', { className: 'ca-hint' }, t.privacyTierHint)),
+          h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.privacyTier },
+            h('button', {
+              type: 'button',
+              className: 'ca-segBtn',
+              'data-privacy-tier': 'full',
+              'data-active': privacyTier === 'full' ? 'true' : 'false',
+              disabled: disabled,
+              onClick: function () { onPickPrivacyTier('full') },
+            }, t.privacyTierFull),
+            h('button', {
+              type: 'button',
+              className: 'ca-segBtn',
+              'data-privacy-tier': 'summary',
+              'data-active': privacyTier === 'summary' ? 'true' : 'false',
+              disabled: disabled,
+              onClick: function () { onPickPrivacyTier('summary') },
+            }, t.privacyTierSummary))),
+        privacyTier === 'summary'
+          ? h('div', { className: 'ca-hint', 'data-privacy-warning': 'true' }, t.privacyTierSummaryWarn)
+          : null,
+        h('div', { className: 'ca-row' },
+          h('div', null,
+            h('div', { className: 'ca-title' }, t.redaction),
+            h('div', { className: 'ca-hint' }, t.redactionHint)),
+          h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.redaction },
+            h('button', {
+              type: 'button',
+              className: 'ca-segBtn',
+              'data-redact': 'true',
+              'data-active': redactBeforeSend ? 'true' : 'false',
+              disabled: disabled,
+              onClick: onToggleRedact,
+            }, t.redactBeforeSend),
+            h('button', {
+              type: 'button',
+              className: 'ca-segBtn',
+              'data-secret-policy': 'mask',
+              'data-active': secretPolicy === 'mask' ? 'true' : 'false',
+              disabled: disabled,
+              onClick: function () { onPickSecretPolicy('mask') },
+            }, t.secretPolicyMask),
+            h('button', {
+              type: 'button',
+              className: 'ca-segBtn',
+              'data-secret-policy': 'block',
+              'data-active': secretPolicy === 'block' ? 'true' : 'false',
+              disabled: disabled,
+              onClick: function () { onPickSecretPolicy('block') },
+            }, t.secretPolicyBlock))),
+        h('div', { className: 'ca-row' },
+          h('div', null,
+            h('div', { className: 'ca-title' }, t.outboundImages),
+            h('div', { className: 'ca-hint' }, t.outboundImagesHint),
+            imagesMoot ? h('div', { className: 'ca-hint', 'data-images-muted': 'true' }, t.outboundImagesMutedHint) : null),
+          h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.outboundImages },
+            h('button', {
+              type: 'button',
+              className: 'ca-segBtn',
+              'data-outbound-images': 'true',
+              'data-active': outboundImagesEnabled ? 'true' : 'false',
+              disabled: disabled,
+              onClick: onToggleOutboundImages,
+            }, t.outboundImagesEnabled),
+            [0, 2, 4, 8].map(function (preset) {
+              return h('button', {
+                key: 'images-' + String(preset),
+                type: 'button',
+                className: 'ca-menuEffortPill',
+                'data-image-count-preset': String(preset),
+                'data-selected': maxOutboundImages === preset ? 'true' : 'false',
+                disabled: disabled || imagesMoot,
+                onClick: function () { onPickMaxImages(preset) },
+              }, preset === 0 ? t.budgetUnlimited : String(preset))
+            }),
+            [262144, 1048576, 4194304].map(function (preset) {
+              return h('button', {
+                key: 'bytes-' + String(preset),
+                type: 'button',
+                className: 'ca-menuEffortPill',
+                'data-image-bytes-preset': String(preset),
+                'data-selected': maxOutboundImageBytes === preset ? 'true' : 'false',
+                disabled: disabled || imagesMoot,
+                onClick: function () { onPickMaxImageBytes(preset) },
+              }, preset === 262144 ? '256 KB' : preset === 1048576 ? '1 MB' : '4 MB')
+            })))),
 
       // 4. 生效范围 + 指定主模型多选
       h('div', { className: 'ca-section' },

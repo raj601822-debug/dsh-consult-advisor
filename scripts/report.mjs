@@ -90,6 +90,15 @@ function isDelivered(decision) {
 function summarize(records) {
   const decisions = records.filter(r => r?.kind === 'decision')
   const responses = records.filter(r => r?.kind === 'response')
+  // 用户显式忽略（`kind:'ignore'`）：用户亲口说「这条我不采纳」。
+  // 它比采纳**推断**更强，所以覆盖推断给出的结论；单独统计条数，
+  // 这样「用户主动否掉」和「没观察到信号」在报告里分得开。
+  const ignores = records.filter(r => r?.kind === 'ignore')
+  const ignoredDecisionIds = new Set()
+  for (const record of ignores) {
+    if (typeof record?.decisionId !== 'string' || record.decisionId === '') continue
+    ignoredDecisionIds.add(record.decisionId)
+  }
   // response 按 id 归并：一个 decision 最多一条结论。
   const responseById = new Map()
   for (const record of responses) {
@@ -164,12 +173,25 @@ function summarize(records) {
   // 采纳统计：只统计「有建议」的 decision。
   let adviceTotal = 0
   let adopted = 0
+  let userIgnored = 0
+  // 用户点了「忽略」，但推断也说主模型采纳了（write/rewrite）：两者冲突。
+  // 用户明说优先（算未采纳），但推断的结论**不丢**——单列出来，
+  // 这样「用户否掉了但主模型还是照做了」这种矛盾看得见。
+  let ignoredButInferredAdopted = 0
   const responseBreakdown = { write: 0, rewrite: 0, none: 0 }
   for (const decision of decisions) {
     if (decision.outcome !== 'advice') continue
     adviceTotal += 1
     const response = responseById.get(decision.id)
-    if (response === 'write' || response === 'rewrite') {
+    const inferredAdopted = response === 'write' || response === 'rewrite'
+    // 用户显式忽略 = 明确没采纳，优先于推断结论。
+    if (ignoredDecisionIds.has(decision.id)) {
+      userIgnored += 1
+      if (inferredAdopted) ignoredButInferredAdopted += 1
+      responseBreakdown.none += 1
+      continue
+    }
+    if (inferredAdopted) {
       adopted += 1
       responseBreakdown[response] += 1
     } else {
@@ -213,6 +235,8 @@ function summarize(records) {
     adoption: {
       total: adviceTotal,
       adopted,
+      userIgnored,
+      ignoredButInferredAdopted,
       rate: adviceTotal === 0 ? null : adopted / adviceTotal,
       breakdown: responseBreakdown,
     },
@@ -259,6 +283,8 @@ function renderMarkdown(data, file) {
     `| 时延 p90 | ${data.p90Ms} ms | 同上 |`,
     `| 单建议 token | ${data.tokensPerAdvice ?? '—'} | 顾问侧 token / 送达次数 |`,
     `| 采纳率 | ${pct(data.adoption.rate)} | 有建议且观察到采纳 / 有建议总数 |`,
+    `| 用户显式忽略 | ${data.adoption.userIgnored} | 用户在审阅行点「忽略」的条数（算作未采纳） |`,
+    `| 忽略与推断冲突 | ${data.adoption.ignoredButInferredAdopted} | 用户点了忽略、但推断说主模型仍采纳了（用户明说优先算未采纳） |`,
     '',
     '## 严重度分布（只含计数，不含正文）',
     '',
@@ -279,7 +305,7 @@ function renderMarkdown(data, file) {
     '|---|---|---|',
     `| write | ${data.adoption.breakdown.write} | 送达后主模型做了写类操作 |`,
     `| rewrite | ${data.adoption.breakdown.rewrite} | 收尾审阅后主模型改写了回复 |`,
-    `| none | ${data.adoption.breakdown.none} | 未观察到采纳信号 |`,
+    `| none | ${data.adoption.breakdown.none} | 未观察到采纳信号（含用户显式忽略 ${data.adoption.userIgnored} 条） |`,
     '',
     '## 分通道',
     '',

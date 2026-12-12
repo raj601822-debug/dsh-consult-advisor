@@ -7,6 +7,7 @@
 
 import { buildAdvisorPolicy } from './policy.js'
 import { createRouteObserver, evaluateRouteObservation } from './route-observer.js'
+import { classifyFailure, failureText, isFallbackEligible, normalizeFallbackRoute } from './failure.js'
 import { isPhaseTimeout } from './runtime.js'
 
 /** 单次响应最多收集的字符数。 */
@@ -56,6 +57,19 @@ function abortStatus(signal) {
 }
 
 /**
+ * 读一个上游失败对象的 HTTP 状态码（若带）。
+ * @param {unknown} failure 上游失败对象。
+ * @returns {number|undefined} HTTP 状态码。
+ */
+function failureHttpStatus(failure) {
+  if (failure !== null && typeof failure === 'object') {
+    const status = failure.status
+    if (Number.isInteger(status) && status >= 100 && status <= 599) return status
+  }
+  return undefined
+}
+
+/**
  * 读一个错误的稳定机器码（不含可能含上游原文的消息）。
  * @param {unknown} error 错误。
  * @returns {string|undefined} 错误码。
@@ -89,13 +103,27 @@ function isUnsupportedImageError(result) {
 }
 
 /**
- * 调用顾问路由一次并读完整个流。
+ * 调用顾问路由并读完整个流。
+ *
+ * **降级路由重试在这一层做**，三个通道（工具 / 收尾审阅 / 巡检）因此共用同一套边界：
+ *
+ *   1. 只在用户**显式配置**了 `fallbackRoute` 时才换路，绝不「临时挑一条路由兜底」；
+ *   2. 只重试一次，失败就照常报错；
+ *   3. 只对限流 / 5xx / 路由不可用换路——超时、输出无法解析、被取消一律不换；
+ *   4. 可观测路由（antigravity）**不换路**：那条路由的「单次派发」契约正是为了
+ *      禁止多次派发，换路会绕过这个契约；
+ *   5. 换路是**第二次外发**：载荷是同一份已脱敏、已确认的文本，不重新构造内容；
+ *      预算与决策日志由调用方按「两次调用」记账（返回 `fallbackUsed` 供调用方写日志）。
+ *
+ * 失败时结果带 `failureKind`（可判定类别）与 `failureText`（用户能看懂的一句话），
+ * 见 `src/failure.js`。
+ *
  * @param {object} ctx 宿主上下文（用到 ctx.llm）。
- * @param {{provider: string, model: string, reasoningEffort?: string, maxTokens: number, payloadText: string, images?: object[], signal: AbortSignal, routeContract?: string, routeTransport?: string, routeSandbox?: boolean, reviewProfile?: string, advisorMode?: string}} request 请求参数。
- * @returns {Promise<{status: string, reason?: string, text?: string, usage?: object, observation?: object, imagesOmitted?: boolean}>} 调用结果。
+ * @param {{provider: string, model: string, reasoningEffort?: string, maxTokens: number, payloadText: string, images?: object[], signal: AbortSignal, routeContract?: string, routeTransport?: string, routeSandbox?: boolean, reviewProfile?: string, advisorMode?: string, fallbackRoute?: string}} request 请求参数。
+ * @returns {Promise<{status: string, reason?: string, text?: string, usage?: object, observation?: object, imagesOmitted?: boolean, failureKind?: string, failureText?: string, fallbackUsed?: {provider: string, model: string}, fallbackTried?: {provider: string, model: string, reason: string}}>} 调用结果。
  */
 export async function requestAdvisor(ctx, request) {
-  const result = await dispatchOnce(ctx, request)
+  const raw = await dispatchOnce(ctx, request)
   const imageCount = Array.isArray(request.images)
     ? request.images.filter(img => img !== null && typeof img === 'object' && img.type === 'image').length
     : 0
@@ -103,16 +131,100 @@ export async function requestAdvisor(ctx, request) {
   // 自动剥离图片降级纯文本重试一次，避免顾问直接报错不可用。
   const observed = isObservableRoute(request.provider)
   const enforce = observed && request.routeContract !== 'allow-unverified'
-  if (imageCount > 0 && !enforce && !request.signal?.aborted && isUnsupportedImageError(result)) {
+  if (imageCount > 0 && !enforce && !request.signal?.aborted && isUnsupportedImageError(raw)) {
     const fallbackNote = `\n\n[Note: ${imageCount} image(s) from the conversation were omitted because this advisor model does not accept image inputs.]`
     const retry = await dispatchOnce(ctx, {
       ...request,
       images: [],
       payloadText: `${request.payloadText}${fallbackNote}`,
     })
-    return retry.status === 'ok' ? { ...retry, imagesOmitted: true } : retry
+    if (retry.status === 'ok') return { ...retry, imagesOmitted: true }
+    return decorateFailure(retry)
+  }
+
+  // 先分类，再判降级：可降级与否取决于失败**类别**（限流 / 5xx / 路由不可用），
+  // 不是错误文本。
+  const result = decorateFailure(raw)
+  const fallback = resolveFallback(request)
+  if (fallback !== undefined && shouldFallback(result, fallback)) {
+    const retry = await dispatchOnce(ctx, {
+      ...request,
+      provider: fallback.provider,
+      model: fallback.model,
+    })
+    if (retry.status === 'ok') {
+      return {
+        ...retry,
+        fallbackUsed: { provider: fallback.provider, model: fallback.model },
+      }
+    }
+    // 备用路由也失败：**报主路由的类别**（它解释了为什么会发生这次切换，
+    // 也是用户自己配的那条路由），备用路由自己的类别单列在 fallbackTried 里。
+    const fallbackFailure = decorateFailure(retry)
+    return {
+      ...fallbackFailure,
+      failureKind: result.failureKind,
+      failureText: result.failureText,
+      fallbackTried: {
+        provider: fallback.provider,
+        model: fallback.model,
+        reason: result.failureKind,
+        failureKind: fallbackFailure.failureKind,
+      },
+    }
   }
   return result
+}
+
+/**
+ * 解析出这次请求允许的降级路由（不可观测路由才允许）。
+ * @param {object} request 请求参数。
+ * @returns {{provider: string, model: string}|undefined} 降级路由。
+ */
+function resolveFallback(request) {
+  const fallback = normalizeFallbackRoute(request?.fallbackRoute)
+  if (fallback === undefined) return undefined
+  // 可观测路由（antigravity）的「单次派发」契约禁止多次派发：换路会绕过它。
+  if (isObservableRoute(request.provider) || isObservableRoute(fallback.provider)) return undefined
+  if (fallback.provider === request.provider && fallback.model === request.model) return undefined
+  return fallback
+}
+
+/**
+ * 判断一次失败是否值得换一条路由重试。
+ * @param {object} response 顾问调用结果（带 failureKind）。
+ * @param {{provider: string, model: string}|undefined} fallback 降级路由。
+ * @returns {boolean} 是否应当降级重试。
+ */
+function shouldFallback(response, fallback) {
+  if (!response || response.status === 'ok') return false
+  if (fallback === undefined) return false
+  const kind = typeof response.failureKind === 'string' ? response.failureKind : ''
+  if (kind === '') return false
+  return isFallbackEligible(kind)
+}
+
+/**
+ * 给失败结果补上可判定的失败类别与用户可见文案。
+ *
+ * 成功结果原样返回（不带这两个字段）——只有失败才需要「用户看得见」。
+ * @param {object} result 调用结果。
+ * @returns {object} 失败时带 failureKind / failureText 的结果。
+ */
+function decorateFailure(result) {
+  if (result.status === 'ok') return result
+  const kind = classifyFailure({
+    status: result.status,
+    reason: result.reason,
+    code: result.code,
+    httpStatus: failureHttpStatus(result.failure),
+    failure: result.failure,
+  })
+  return {
+    ...result,
+    failureKind: kind,
+    failureText: failureText(kind),
+  }
 }
 
 async function dispatchOnce(ctx, request) {
@@ -192,6 +304,11 @@ async function dispatchOnce(ctx, request) {
       if (chunk.type === 'text-delta') {
         const current = byIndex.get(chunk.index) ?? ''
         if (current.length + chunk.text.length > MAX_COLLECTED_CHARS) {
+          // 超长：**先把这块能收的收下**，再标记溢出。
+          // 之前这里直接 `break`，等于把已经收到的正文整段丢掉——
+          // 顾问明明已经写了（很可能已点出真问题），用户却只看到「失败」。
+          const room = Math.max(MAX_COLLECTED_CHARS - current.length, 0)
+          if (room > 0) byIndex.set(chunk.index, current + chunk.text.slice(0, room))
           overflow = true
           break
         }
@@ -235,7 +352,24 @@ async function dispatchOnce(ctx, request) {
   if (violation !== undefined) return violation
 
   if (sawToolCall || finish?.kind === 'tool-calls') return { status: 'invalid_output', reason: 'advisor_emitted_tool_call' }
-  if (overflow) return { status: 'truncated', reason: 'response_too_large' }
+  // 响应过长：**已经收集到的正文要保留**。
+  //
+  // 之前这里直接 `return { status: 'truncated' }`，把 byIndex 里已经收到的正文
+  // 整个丢掉——顾问明明已经写了（很可能已经点出了真问题），用户却只看到
+  // 「失败，本轮没有给出意见」。半条建议也比没有建议强得多。
+  if (overflow) {
+    const partial = [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(entry => entry[1]).join('')
+    if (partial.trim().length > 0) {
+      return {
+        status: 'ok',
+        text: partial,
+        truncated: true,
+        ...usage === undefined ? {} : { usage },
+        ...observation === undefined ? {} : { observation },
+      }
+    }
+    return { status: 'truncated', reason: 'response_too_large', ...usage === undefined ? {} : { usage } }
+  }
   if (finish === undefined) return { status: 'unavailable', reason: 'no_terminal_state' }
   if (finish.kind === 'aborted') {
     const status = abortStatus(signal)
