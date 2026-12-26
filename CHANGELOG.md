@@ -2,6 +2,14 @@
 
 All notable changes to `dsh-consult-advisor` are documented here.
 
+## 0.15.4 (2026-12-27)
+
+### 修复与可靠性硬化
+- 未闭合引号尾部凭据脱敏与拦截补盲（PR #88，P1-1）：`src/redaction.js` 新增高置信规则 `unclosed-tail-credential` 并接入 `SECRET_RULES`，覆盖常规长度文本物理末尾未闭合的凭据值（裸 `"`/`'`/`` ` ``、单层/双层转义引号、容器 `name/value` 校验 `classifyCredentialKey` 以及逆序 `value/name`）；逆序分支启用 `d` 标志以 `match.indices` 取精确值区间并去掉闭合引号前多余的 `(?<!\\)`，按开引号类型分派既有互斥原子，兼顾防漏检、防误吞已闭合短值、回归 #40 与 ReDoS 线性复杂度。
+- 审阅行「忽略」竞态守卫与 404 语义分流（PR #88，P2-1 / P2-2）：`client-src/review-row.js` 补齐 `ignoreBusy` / `ignoreSeqRef` / `aliveRef` 与切会话清 `notice` 守卫；`client-src/catalog.js` 的 `postReviewAction` 对含非空 `status` 的结构化 404（如 `not_found` / `unknown_decision_id`）原样透传并显示专属中英文文案，空体或非 JSON 才回落 `no_endpoint`，并重建 `client.js`。
+- 路由字段、Host 头校验与 Windows 解包目录自动发现（PR #88，P3-1 / P3-2 / P3-4）：`src/tool.js` 在未配置 `provider`/`model` 时返回空串而非字面 `'/'`；`src/http-route.js` 的 `isLoopbackHost` 改用 `new URL()` 严格校验回环主机与端口（拒绝 userinfo/路径/查询/列表/空白、`::ffff:*` 映射与规范化绕过，保留对端 `isLoopbackAddress`）；`scripts/check-host-contracts.mjs` 在 Windows 上优先探测含宿主包的 `resources\app\dsh` 并在 `--dsh-root` 少一层时给出路径提示。
+- 文档与测试校准（PR #88）：`README.zh.md` 状态行同步至 `0.15.4`；`tests/privacy.test.js` 扫描上限夹具按真实阈值（`1 MiB` / `512 KiB`，裸参数 `~586 KiB`）放大并断言 `scanCappedItems > 0`；合成 P1-1 凭据字面量统一迁入 `tests/fixtures/synthetic-secrets.mjs` 以保持 gitleaks 清洁。
+
 ## 0.15.3 (2026-12-26)
 
 ### 新增能力与体验优化
