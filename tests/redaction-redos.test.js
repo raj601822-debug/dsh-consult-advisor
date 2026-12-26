@@ -3,6 +3,12 @@ import assert from 'node:assert/strict'
 import { Worker, isMainThread, parentPort } from 'node:worker_threads'
 
 import * as redaction from '../src/redaction.js'
+import {
+  SYNTHETIC_BASIC_AUTH_B64,
+  SYNTHETIC_BASIC_AUTH_VALUE,
+  SYNTHETIC_TAIL_CLOSED_TOKEN,
+  SYNTHETIC_TAIL_FLOOD_PASSWORD,
+} from './fixtures/synthetic-secrets.mjs'
 
 const HARD_TIMEOUT_MS = 500
 const TOTAL_BUDGET_MS = 3000
@@ -203,6 +209,72 @@ if (!isMainThread) {
         assert.deepEqual(await run('scanHighConfidenceSecrets', yamlBlock), ['assigned-credential'])
         const yamlInline = `password: ${'S'.repeat(100000)}`
         assert.equal(await run('maskSecrets', yamlInline), 'password: [凭据已脱敏]')
+      })
+
+      await t.test('P1-1 unclosed-tail-credential：候选洪泛与超长未闭合值均线性完成且不误报', async () => {
+        // 大量「凭据键 + 开引号」候选，值被换行打断：每个候选都要被尝试，不得退化为二次回溯。
+        // 规则只针对文本**物理末尾**那一个未闭合值；中间行被换行打断的值不在本规则范围（交由 capped 路径的尾扫处理）。
+        const manyCandidates = `password="${SYNTHETIC_TAIL_FLOOD_PASSWORD}\n`.repeat(4000)
+        const manyMasked = await run('maskSecrets', manyCandidates)
+        assert.ok(manyMasked.endsWith('password="[凭据已脱敏]\n'), '物理末尾的未闭合候选值应被打码')
+        assert.equal((manyMasked.match(/\[凭据已脱敏\]/g) ?? []).length, 1, '只打码物理末尾那一个')
+
+        // 候选全部闭合（值后紧跟闭合引号）：新规则不介入，交回主规则，且无泄漏。
+        const allClosed = `{"token":"${SYNTHETIC_TAIL_CLOSED_TOKEN}"}`.repeat(4000)
+        assert.deepEqual(await run('scanHighConfidenceSecrets', allClosed), ['assigned-credential'])
+        assert.ok(!(await run('maskSecrets', allClosed)).includes(SYNTHETIC_TAIL_CLOSED_TOKEN))
+
+        // name/value 容器洪泛：不误报、不改写。
+        const containerFlood = `{"name":"Authorization","value":"${SYNTHETIC_BASIC_AUTH_VALUE}"}`.repeat(2000)
+        const containerMasked = await run('maskSecrets', containerFlood)
+        assert.ok(!containerMasked.includes(SYNTHETIC_BASIC_AUTH_B64), '闭合容器值由主规则打码')
+
+        // 单个超长未闭合值（延伸到物理末尾）：必须命中并整段打码，耗时随长度线性。
+        const hugeUnclosed = `password="${'A'.repeat(400000)}`
+        const hugeMasked = await run('maskSecrets', hugeUnclosed)
+        assert.equal(hugeMasked, 'password="[凭据已脱敏]')
+        assert.ok((await run('scanHighConfidenceSecrets', hugeUnclosed)).includes('unclosed-tail-credential'))
+
+        // 键名正好 64 字符上限且本身是凭据键：{0,64} 边界不得触发指数回溯，且仍须打码。
+        const maxLenKey = `${'x'.repeat(58)}_token` // 64 chars, 以 _token 结尾 → 命中 CREDENTIAL_KEY_CORE
+        assert.equal(maxLenKey.length, 64)
+        const longKeyPrefix = `${maxLenKey}="${'B'.repeat(300000)}`
+        assert.ok((await run('maskSecrets', longKeyPrefix)).endsWith('="[凭据已脱敏]'))
+        assert.ok(!(await run('maskSecrets', longKeyPrefix)).includes('BBBBBBBBBB'))
+
+        // 尾部空白：先剥空白再匹配，仍须命中并保留尾部空白。
+        const trailingWs = `password="${'C'.repeat(200000)}${' '.repeat(50000)}`
+        const wsMasked = await run('maskSecrets', trailingWs)
+        assert.ok(wsMasked.startsWith('password="[凭据已脱敏]'))
+        assert.ok(!wsMasked.includes('CCCCCCCCCC'))
+
+        // 纯 Unicode 转义洪泛：低信息量，不误报、不改写。
+        const escapeFlood = `"password": "${'\\u0041'.repeat(50000)} ...`
+        assert.deepEqual(await run('scanHighConfidenceSecrets', escapeFlood), [])
+        assert.equal(await run('maskSecrets', escapeFlood), escapeFlood)
+
+        // 边界（开引号分派原子）：大量「闭合短值 + 后文」候选，每个候选都要被尝试并在闭合引号处停下，
+        // 不得把后文吞成未闭合值，也不得退化为二次回溯。
+        const closedFlood = 'token="abcdefgh" trailing text here '.repeat(4000)
+        // 已闭合的 token="abcdefgh" 由主规则 assigned-credential 处理（正确）；本规则不得把后文吞成未闭合值。
+        assert.ok(!(await run('scanHighConfidenceSecrets', closedFlood)).includes('unclosed-tail-credential'))
+        assert.ok(!(await run('maskSecrets', closedFlood)).includes('trailing text here ' + '[凭据已脱敏]'))
+        const btClosedFlood = 'token=`abcdefgh` hello world '.repeat(4000)
+        assert.ok(!(await run('scanHighConfidenceSecrets', btClosedFlood)).includes('unclosed-tail-credential'))
+        assert.ok(!(await run('maskSecrets', btClosedFlood)).includes('hello world [凭据已脱敏]'))
+        // 单层转义 JSON：已闭合短值 + 下一个键值对，不得被当成未闭合值吞到末尾。
+        const jsonEscFlood = '\\"token\\":\\"abc\\",\\"other\\":\\"def '.repeat(2000)
+        assert.deepEqual(await run('scanHighConfidenceSecrets', jsonEscFlood), [])
+        // 转义引号洪泛：值内大量合法 \" 转义，延伸到末尾 → 必须命中且整段打码，耗时线性。
+        const escapedFlood = 'password="' + 'abc\\"'.repeat(50000)
+        assert.equal(await run('maskSecrets', escapedFlood), 'password="[凭据已脱敏]')
+        assert.ok((await run('scanHighConfidenceSecrets', escapedFlood)).includes('unclosed-tail-credential'))
+        // 逆序：value 与 name 完全相同、超长，indices 必须精确落在 value 上（lastIndexOf 会定位到 name）。
+        // name 必须是凭据键才会命中（非凭据 name 按设计放过）；value 超长且含 name 子串，indices 仍须精确落在 value。
+        const sameLong = '{"value":"' + 'Authorization'.repeat(8000) + '","name":"Authorization'
+        const sameMasked = await run('maskSecrets', sameLong)
+        assert.ok(sameMasked.startsWith('{"value":"[凭据已脱敏]","name":"Authorization'), '打码必须落在 value，name 原样保留')
+        assert.equal((sameMasked.match(/\[凭据已脱敏\]/g) ?? []).length, 1)
       })
 
       await t.test('核心语义：中文自然语言凭据全写法正确检出并打码', async () => {

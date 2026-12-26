@@ -108,3 +108,73 @@ export const SYNTHETIC_UNCLOSED_XML_VARIANT = '<ns:apiKey>SyntheticUnclosedXmlSe
 
 /** 脱敏两档：自然语言 api key 标签 + 合成 sk_live 令牌（合成字面量）。 */
 export const SYNTHETIC_API_KEY_LABEL_SAMPLE = 'api key: synthetic_live_abc12345678'
+
+// ---------------------------------------------------------------------------
+// P1-1 未闭合尾凭据（unclosed-tail-credential）样例
+//
+// 以下全部是编造的合成字面量，仅用于 tests/redaction.test.js、tests/privacy.test.js、
+// tests/redaction-redos.test.js 的未闭合尾部脱敏回归。其中若干条会被 gitleaks 默认规则
+// （stripe-access-token / generic-api-key）命中，或属于高熵凭据片段：只能从本文件 import
+// 后拼接输入，切勿把值或片段再次写回测试文件的正则字面量、断言字符串或样本表。
+// ---------------------------------------------------------------------------
+
+/** 假 Basic 认证载荷（合成 `user:pass` 的 base64 形态）。 */
+export const SYNTHETIC_BASIC_AUTH_B64 = 'dXNlcjpwYXNz'
+
+/** `Basic <base64>` 形态的合成 Authorization 值。 */
+export const SYNTHETIC_BASIC_AUTH_VALUE = `Basic ${SYNTHETIC_BASIC_AUTH_B64}`
+
+/** P1-1：假 `sk_live_` 令牌（gitleaks stripe-access-token 会命中）。 */
+export const SYNTHETIC_TAIL_SK_LIVE = 'sk_live_abcdefgh123456'
+
+/** P1-1 边界：短一位的假 `sk_live_` 令牌（逆序 name 未闭合样例）。 */
+export const SYNTHETIC_TAIL_SK_LIVE_SHORT = 'sk_live_abcdefgh12345'
+
+/** P1-1：未闭合口令样例的假口令值。 */
+export const SYNTHETIC_TAIL_PASSWORD = 'MySuperSecretValue123'
+
+/** P1-1 ReDoS 候选洪泛：换行前的假口令值（gitleaks generic-api-key 会命中）。 */
+export const SYNTHETIC_TAIL_FLOOD_PASSWORD = 'Abcdefgh12345'
+
+/** P1-1：Unicode 转义键样例的假口令值。 */
+export const SYNTHETIC_TAIL_UNICODE_KEY_PASSWORD = 'SyntheticRealPass99'
+
+/** P1-1：已闭合短令牌样例的假令牌值。 */
+export const SYNTHETIC_TAIL_CLOSED_TOKEN = 'Abc12345678'
+
+/** P1-1 边界：值内含转义双引号（实际字符 `abc\"def12345`）。 */
+export const SYNTHETIC_TAIL_ESCAPED_DQ = 'abc\\"def12345'
+
+/** P1-1 边界：值内含转义反斜杠（实际字符 `abc\\def12345`，两个反斜杠）。 */
+export const SYNTHETIC_TAIL_ESCAPED_BACKSLASH = 'abc\\\\def12345'
+
+/** P1-1 边界：值内含另一种引号（单引号）。 */
+export const SYNTHETIC_TAIL_MIXED_QUOTE = "foo'bar12345"
+
+/** P1-1 边界：单引号值内含转义单引号（实际字符 `abc\'def12345`）。 */
+export const SYNTHETIC_TAIL_ESCAPED_SQ = "abc\\'def12345"
+
+/** P1-1 边界：反引号值内含转义反引号（实际字符 ``abc\`def12345``）。 */
+export const SYNTHETIC_TAIL_ESCAPED_BT = 'abc\\`def12345'
+
+/** P1-1 边界：逆序样例里的假令牌值。 */
+export const SYNTHETIC_TAIL_REVERSE_TOKEN = 'tokentoken12345'
+
+/** P1-1 逆序边界：value 以转义反斜杠结尾（实际字符 `TailSecretValue123\\`，两个反斜杠）。 */
+export const SYNTHETIC_TAIL_TRAILING_BACKSLASH = 'TailSecretValue123\\\\'
+
+/** P1-1 常规样例打码后不得残留的凭据片段（测试用 includes 断言，勿写回正则）。 */
+export const SYNTHETIC_TAIL_LEAK_FRAGMENTS = [
+  SYNTHETIC_BASIC_AUTH_B64,
+  SYNTHETIC_TAIL_SK_LIVE,
+  SYNTHETIC_TAIL_PASSWORD,
+]
+
+/** P1-1 边界样例打码后不得残留的凭据片段（测试用 includes 断言，勿写回正则）。 */
+export const SYNTHETIC_TAIL_BOUNDARY_LEAK_FRAGMENTS = [
+  SYNTHETIC_TAIL_ESCAPED_DQ,
+  SYNTHETIC_TAIL_ESCAPED_BACKSLASH,
+  SYNTHETIC_TAIL_MIXED_QUOTE,
+  SYNTHETIC_TAIL_REVERSE_TOKEN,
+  SYNTHETIC_TAIL_SK_LIVE_SHORT,
+]
