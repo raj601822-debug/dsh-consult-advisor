@@ -2071,6 +2071,12 @@ const SECRET_RULES = [
     mask: maskAssignedCredentials,
   },
   {
+    id: 'unclosed-tail-credential',
+    confidence: 'high',
+    scan: hasUnclosedTailCredential,
+    mask: maskUnclosedTailCredential,
+  },
+  {
     id: 'xml-credential-tag',
     confidence: 'high',
     scan: hasXmlCredentialTag,
@@ -2984,6 +2990,105 @@ export function maskTruncatedTailSecrets(text) {
   const span = findTruncatedTailSecretSpan(text)
   if (span === null) return text
   return `${text.slice(0, span.valueStart)}[凭据已脱敏]`
+}
+
+/**
+ * 文本**物理末尾**未闭合的高置信凭据值（P1-1）。
+ *
+ * `findTruncatedTailSecretSpan` 只服务「被扫描上限截断」的切片；而工具读取到被截断的
+ * `.env` / JSON / K8s Secret / Header dump 时，未闭合引号会原样落在常规长度文本的末尾，
+ * 既不触发 scanCapped，也无法命中要求闭合引号的主规则。本扫描器与之并列、同样线性：
+ *
+ * - 按开引号类型与前导反斜杠数量分派互斥值原子（对齐 DOUBLE/SINGLE/BACKTICK/ESCAPED_QUOTED_CRED_VALUE）：
+ *   裸 `"` `'` `` ` `` → DOUBLE/SINGLE/BACKTICK；单反斜杠开引号 `\"` `\'`（单层转义 JSON）→ ESCAPED；
+ *   双反斜杠开引号 `\\"` `\\'`（二次转义信封）→ ESCAPED。各分支只允许本类型的合法转义与另一种引号，在闭合引号前停下；
+ * - 组 1 整体；组 2 容器 `name` 值、组 3 普通键名、组 4–10 七种开引号形态各自的到末尾值；逆序分支用命名组
+ *   `rvVal*` 已闭合 `value` 值、`rvName` 未闭合在末尾的 `name` 键名。区间一律取自 `d` 标志的 `indices`；
+ * - 低信息量尾部（纯 `\uXXXX` 转义重复、纯反斜杠、占位符、良性枚举）不视为凭据，
+ *   保证普通报错文本与回归 #40 的未闭合 `password` 用例不被误伤。
+ */
+const UNCLOSED_TAIL_CREDENTIAL_RE = new RegExp(
+  `((?:(?:(?:\\\\?["'])${KV_PAIR_NAME_KEYS}(?:\\\\?["'])\\s*:\\s*(?:\\\\?["'])([^"'\\\\\\r\\n]{1,64})(?:\\\\?["'])\\s*,\\s*(?:\\\\?["'])${KV_PAIR_VALUE_KEYS}(?:\\\\?["'])\\s*:\\s*)|(?<![A-Za-z0-9_.-])(?:\\\\?["'])?([A-Za-z0-9_.-]{0,64}${CREDENTIAL_KEY_CORE}|[A-Za-z0-9_.-]{0,64}(?:\\\\{1,2}u[0-9a-fA-F]{4}[A-Za-z0-9_.-]{0,64}){1,12})(?:\\\\?["'])?\\s*[:=：＝]\\s*)(?:(?<!\\\\)"(${DOUBLE_QUOTED_CRED_VALUE})$|(?<!\\\\)'(${SINGLE_QUOTED_CRED_VALUE})$|(?<!\\\\)\`(${BACKTICK_QUOTED_CRED_VALUE})$|(?<!\\\\)\\\\"(${ESCAPED_QUOTED_CRED_VALUE})$|(?<!\\\\)\\\\'(${ESCAPED_QUOTED_CRED_VALUE})$|\\\\{2}"(${ESCAPED_QUOTED_CRED_VALUE})$|\\\\{2}'(${ESCAPED_QUOTED_CRED_VALUE})$))|(?:(?<![A-Za-z0-9_.-])(?:\\\\?["'])${KV_PAIR_VALUE_KEYS}(?:\\\\?["'])\\s*:\\s*(?:"(?<rvValDq>${DOUBLE_QUOTED_CRED_VALUE})"|'(?<rvValSq>${SINGLE_QUOTED_CRED_VALUE})'|\`(?<rvValBt>${BACKTICK_QUOTED_CRED_VALUE})\`|\\\\"(?<rvValEdq>${ESCAPED_QUOTED_CRED_VALUE})\\\\"|\\\\'(?<rvValEsq>${ESCAPED_QUOTED_CRED_VALUE})\\\\'|\\\\{2}"(?<rvValDdq>${ESCAPED_QUOTED_CRED_VALUE})\\\\{2}"|\\\\{2}'(?<rvValDsq>${ESCAPED_QUOTED_CRED_VALUE})\\\\{2}')\\s*,\\s*(?:\\\\?["'])${KV_PAIR_NAME_KEYS}(?:\\\\?["'])\\s*:\\s*(?:\\\\?["'])(?<rvName>[A-Za-z0-9_.-]{1,64})$)`,
+  'gid',
+)
+
+/** 判断未闭合尾部值是否具备凭据信息量（排除纯转义重复 / 纯反斜杠 / 占位符 / 良性枚举）。 */
+function isInformativeTailCredentialValue(rawVal) {
+  if (typeof rawVal !== 'string') return false
+  const trimmed = rawVal.trimEnd()
+  if (trimmed.length < 8) return false
+  if (trimmed === '[凭据已脱敏]' || isBenignPlaceholderValue(trimmed)) return false
+  if (BENIGN_LONG_KEY_VALUES.has(trimmed.toLowerCase())) return false
+  // 仅由 `\\uXXXX` 转义、反斜杠与空白组成：没有可泄漏的字面信息（回归 #40 形态）。
+  if (/^(?:\\{1,2}u[0-9a-fA-F]{4}|\\|\s|[.…])+$/.test(trimmed)) return false
+  return true
+}
+
+/** 数字捕获组 from..to 中第一个参与匹配的组号（未参与分支为 undefined）；无则 -1。 */
+function firstDefinedGroup(match, from, to) {
+  for (let g = from; g <= to; g += 1) {
+    if (match[g] !== undefined) return g
+  }
+  return -1
+}
+
+/** 逆序分支的 value 命名组名（与七种开引号形态一一对应）。 */
+const REVERSE_VALUE_GROUPS = ['rvValDq', 'rvValSq', 'rvValBt', 'rvValEdq', 'rvValEsq', 'rvValDdq', 'rvValDsq']
+
+/**
+ * 线性查找文本物理末尾未闭合的高置信凭据值，返回其区间；无命中返回 null。
+ * @param {string} text 原始文本。
+ * @returns {{valueStart: number, valueEnd: number}|null}
+ */
+function findUnclosedTailCredentialSpan(text) {
+  if (typeof text !== 'string' || text.length < 12) return null
+  // 值必须延伸到物理末尾：先剥掉尾部空白再匹配，避免「尾部有换行」就整体绕过。
+  let end = text.length
+  while (end > 0 && /\s/.test(text[end - 1])) end -= 1
+  if (end < 12) return null
+  const body = text.slice(0, end)
+  UNCLOSED_TAIL_CREDENTIAL_RE.lastIndex = 0
+  const match = UNCLOSED_TAIL_CREDENTIAL_RE.exec(body)
+  if (match === null || match.indices === undefined) return null
+  const groups = match.indices.groups
+  // 逆序分支：value 已闭合、name 未闭合在末尾。区间直接取 indices，不用 lastIndexOf ——
+  // value 与 name 重合 / 互为子串时 lastIndexOf 会定位到 name 而漏出 value。
+  const rvName = match.groups && match.groups.rvName
+  if (rvName !== undefined) {
+    if (classifyCredentialKey(rvName) === null) return null
+    let valueGroup = null
+    for (const name of REVERSE_VALUE_GROUPS) {
+      if (match.groups[name] !== undefined) { valueGroup = name; break }
+    }
+    if (valueGroup === null) return null
+    if (!isInformativeTailCredentialValue(match.groups[valueGroup])) return null
+    const [valueStart, valueEnd] = groups[valueGroup]
+    return { valueStart, valueEnd }
+  }
+  // 容器分支（组 2）：name 的值必须是凭据键，避免 K8s `name: hostname` / `name: image` 等普通键值对被误伤。
+  if (match[2] !== undefined) {
+    if (classifyCredentialKey(match[2]) === null) return null
+  } else if (match[3] !== undefined) {
+    // 普通赋值分支：按键名分类，放过非凭据键；Unicode 转义键先解码。
+    const decodedKey = match[3].includes('\\u') ? decodeUnicodeEscapedKey(match[3]) : match[3]
+    if (decodedKey === null || classifyCredentialKey(decodedKey) === null) return null
+  } else {
+    return null
+  }
+  const vg = firstDefinedGroup(match, 4, 10)
+  if (vg < 0) return null
+  if (!isInformativeTailCredentialValue(match[vg])) return null
+  return { valueStart: match.indices[vg][0], valueEnd: match.indices[vg][1] }
+}
+
+function hasUnclosedTailCredential(text) {
+  return findUnclosedTailCredentialSpan(text) !== null
+}
+
+function maskUnclosedTailCredential(text) {
+  const span = findUnclosedTailCredentialSpan(text)
+  if (span === null) return text
+  return `${text.slice(0, span.valueStart)}[凭据已脱敏]${text.slice(span.valueEnd)}`
 }
 
 /**
